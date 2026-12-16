@@ -4,12 +4,14 @@ import com.cnsportiot.cloud.common.PageResponses;
 import com.cnsportiot.cloud.config.AgentProperties;
 import com.cnsportiot.cloud.domain.entity.ChatMessage;
 import com.cnsportiot.cloud.domain.entity.TeacherChatSession;
+import com.cnsportiot.cloud.domain.enums.ChatSurface;
 import com.cnsportiot.cloud.domain.enums.MessageRole;
 import com.cnsportiot.cloud.dto.request.TeacherChatRequests.CreateTeacherChatSessionRequest;
 import com.cnsportiot.cloud.dto.request.TeacherChatRequests.TeacherChatAskRequest;
 import com.cnsportiot.cloud.dto.response.ChatDtos.*;
 import com.cnsportiot.cloud.harness.llm.LlmGateway;
 import com.cnsportiot.cloud.harness.llm.Tier;
+import com.cnsportiot.cloud.harness.memory.ConversationMemoryService;
 import com.cnsportiot.cloud.harness.ratelimit.LlmStreamBulkhead;
 import com.cnsportiot.cloud.harness.ratelimit.TokenBucketRateLimiter;
 import com.cnsportiot.cloud.harness.tool.AgentTool;
@@ -27,7 +29,6 @@ import com.cnsportiot.contracts.error.BusinessException;
 import com.cnsportiot.contracts.error.ErrorCode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -53,7 +54,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @RequiredArgsConstructor
 public class TeacherChatServiceImpl implements TeacherChatService {
 
-    private static final int HISTORY_WINDOW = 10;
     private static final long HEARTBEAT_SECONDS = 15L;
 
     private final TeacherChatSessionRepository sessionRepo;
@@ -64,6 +64,7 @@ public class TeacherChatServiceImpl implements TeacherChatService {
     private final TokenBucketRateLimiter askRateLimiter;
     private final LlmStreamBulkhead bulkhead;
     private final TokenUsageService tokenUsageService;
+    private final ConversationMemoryService conversationMemory;
 
     private final ScheduledExecutorService heartbeat = Executors.newScheduledThreadPool(2, r -> {
         Thread t = new Thread(r, "teacher-chat-sse-heartbeat");
@@ -141,7 +142,10 @@ public class TeacherChatServiceImpl implements TeacherChatService {
         ActiveRun run = null;
         boolean started = false;
         try {
-            List<LlmGateway.Turn> history = loadHistory(sessionId);
+            // 短期记忆:窗口 + 滚动摘要。教师常在一个会话里连续追问多名学生,摘要保住前面谈过的结论
+            ConversationMemoryService.Context memory =
+                    conversationMemory.load(sessionId, ChatSurface.TEACHER, teacherAccountId, Role.TEACHER);
+            List<LlmGateway.Turn> history = memory.recent();
             messageRepo.save(newMessage(sessionId, MessageRole.USER, request.content()));
             ChatMessage shell = messageRepo.save(newMessage(sessionId, MessageRole.ASSISTANT, ""));
             touchTitleIfBlank(sessionId, request.content());
@@ -150,7 +154,7 @@ public class TeacherChatServiceImpl implements TeacherChatService {
             send(emitter, "meta", new ChatMetaEvent(shell.getId(), sessionId));
 
             Tier tier = Tier.STANDARD;
-            String system = buildSystemPrompt();
+            String system = memory.applyTo(buildSystemPrompt());
 
             List<AgentTool> tools = props.getTools().isExposeInChat()
                     ? toolRegistry.byScope(ScopeKind.TEACHER) : List.of();
@@ -312,19 +316,6 @@ public class TeacherChatServiceImpl implements TeacherChatService {
 
                输出:引用具体数字;指出共性薄弱点与改善方向;结尾给 2-3 条可执行的训练/教学建议。数据不足时说明,不要编造。
                """;
-    }
-
-    private List<LlmGateway.Turn> loadHistory(UUID sessionId) {
-        List<ChatMessage> recent = messageRepo.findByChatSessionIdOrderByCreatedAtDesc(
-                sessionId, PageRequest.of(0, HISTORY_WINDOW));
-        List<LlmGateway.Turn> turns = new ArrayList<>(recent.size());
-        for (int i = recent.size() - 1; i >= 0; i--) {
-            ChatMessage m = recent.get(i);
-            if (m.getContent() == null || m.getContent().isBlank()) continue;
-            turns.add(new LlmGateway.Turn(
-                    m.getRole() == MessageRole.ASSISTANT ? "assistant" : "user", m.getContent()));
-        }
-        return turns;
     }
 
     private void touchTitleIfBlank(UUID sessionId, String firstUserText) {

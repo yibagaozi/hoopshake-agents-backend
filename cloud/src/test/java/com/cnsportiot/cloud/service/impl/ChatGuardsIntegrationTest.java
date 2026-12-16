@@ -1,5 +1,9 @@
 package com.cnsportiot.cloud.service.impl;
 
+import com.cnsportiot.cloud.harness.memory.ConversationMemoryService;
+import com.cnsportiot.cloud.harness.memory.MemoryCompactionWorker;
+import com.cnsportiot.cloud.repository.ConversationSummaryRepository;
+import com.cnsportiot.cloud.harness.memory.StudentMemoryService;
 import com.cnsportiot.cloud.config.AgentProperties;
 import com.cnsportiot.cloud.domain.entity.ChatMessage;
 import com.cnsportiot.cloud.domain.entity.ChatSession;
@@ -108,7 +112,10 @@ class ChatGuardsIntegrationTest {
     private ChatServiceImpl build(TokenBucketRateLimiter limiter, LlmStreamBulkhead bulkhead) {
         chat = new ChatServiceImpl(sessionRepo, messageRepo, gateway, new NoopRag(),
                 new ToolRegistry(new ArrayList<>()), new RouterService(gateway, props), props,
-                limiter, bulkhead, usage);
+                limiter, bulkhead, usage,
+                new ConversationMemoryService(messageRepo, mock(ConversationSummaryRepository.class), props,
+                        mock(MemoryCompactionWorker.class)),
+                mock(StudentMemoryService.class));
         return chat;
     }
 

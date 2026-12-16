@@ -1,0 +1,24 @@
+# 只在测试时生效的配置覆盖(test-classes 下的 config/application.yaml 优先级高于主配置,只覆盖这里列出的键)。
+#
+# 主配置的云端地址指向生产环境。加载完整上下文的测试(EdgeApplicationTests)若沿用它,
+# 遥测上报、心跳和待发队列会把开发机当作 edge-01 连到生产云端,并在运维台的设备列表里出现。
+# 这里把云端指向本机一个不会有服务的端口,并关闭遥测与心跳。
+# 数据目录与日志文件也改到 target 下:主配置里的 C:/ 路径在 macOS 和 Linux 上
+# 会在工作目录里生成名为 "C:" 的目录。
+hoopshake:
+  edge:
+    edge-id: edge-test
+    data-root: target/test-data
+    cloud:
+      base-url: http://127.0.0.1:9
+      service-token: test-token
+    telemetry:
+      enabled: false
+    heartbeat:
+      enabled: false
+    outbox:
+      enabled: false
+
+logging:
+  file:
+    name: target/test-logs/edge-console.log

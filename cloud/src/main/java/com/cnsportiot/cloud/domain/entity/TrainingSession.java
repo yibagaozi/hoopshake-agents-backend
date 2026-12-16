@@ -26,6 +26,13 @@ public class TrainingSession extends AuditableEntity {
     @Column(name = "lesson_id")
     private UUID lessonId;   // 可空:支持无课的独立录制
 
+    /**
+     * 所属课次(lesson_occurrence.id)。一节课可以有多段录制(中途停止再开始),
+     * 它们挂在同一个课次下;无课的独立录制为空。
+     */
+    @Column(name = "occurrence_id")
+    private UUID occurrenceId;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 24)
     @Builder.Default

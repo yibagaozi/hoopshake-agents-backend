@@ -42,7 +42,8 @@ public class DefaultBatchProcessRunner implements BatchProcessRunner {
     public int run(List<String> command, File workDir, Map<String, String> env, Duration timeout) {
         UUID runId = UUID.randomUUID();
         OffsetDateTime startedAt = OffsetDateTime.now();
-        String processName = command.isEmpty() ? "batch" : new File(command.get(0)).getName();
+        String processType = processType(command);
+        String processName = processName(command, processType);
         String source = command.isEmpty() || !command.get(0).toLowerCase().contains("python")
                 ? "process" : "python";
         Process process = null;
@@ -50,12 +51,12 @@ public class DefaultBatchProcessRunner implements BatchProcessRunner {
         String status = "RUNNING";
         try {
             try {
-                process = start(command, workDir, env, runId, startedAt, processName, timeout);
+                process = start(command, workDir, env, runId, startedAt, processType, processName, timeout);
             } catch (RuntimeException e) {
                 status = "START_FAILED";
                 throw e;
             }
-            startDrain(process, runId, processName, source);
+            startDrain(process, runId, processType, processName, source);
 
             if (timeout != null && !timeout.isZero() && !timeout.isNegative()) {
                 if (!process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
@@ -77,11 +78,11 @@ public class DefaultBatchProcessRunner implements BatchProcessRunner {
             status = "INTERRUPTED";
             throw new IllegalStateException("批处理被中断", e);
         } finally {
-            outputTelemetry.finish(runId, "batch", processName, source);
+            outputTelemetry.finish(runId, processType, processName, source);
             OffsetDateTime finishedAt = OffsetDateTime.now();
             telemetry.run(TelemetryRunEvent.builder()
                     .runId(runId)
-                    .processType("batch")
+                    .processType(processType)
                     .processName(processName)
                     .command(commandText(command))
                     .workDir(workDir == null ? null : workDir.getAbsolutePath())
@@ -98,7 +99,8 @@ public class DefaultBatchProcessRunner implements BatchProcessRunner {
     }
 
     private Process start(List<String> command, File workDir, Map<String, String> env,
-                          UUID runId, OffsetDateTime startedAt, String processName, Duration timeout) {
+                          UUID runId, OffsetDateTime startedAt, String processType, String processName,
+                          Duration timeout) {
         ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
         if (workDir != null) {
             builder.directory(workDir);
@@ -115,7 +117,7 @@ public class DefaultBatchProcessRunner implements BatchProcessRunner {
         }
         telemetry.run(TelemetryRunEvent.builder()
                 .runId(runId)
-                .processType("batch")
+                .processType(processType)
                 .processName(processName)
                 .command(commandText(command))
                 .workDir(workDir == null ? null : workDir.getAbsolutePath())
@@ -127,7 +129,7 @@ public class DefaultBatchProcessRunner implements BatchProcessRunner {
         return process;
     }
 
-    private void startDrain(Process process, UUID runId, String processName, String source) {
+    private void startDrain(Process process, UUID runId, String processType, String processName, String source) {
         Thread drain = new Thread(() -> {
             try (BufferedReader reader = new BufferedReader(
                     new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
@@ -136,7 +138,7 @@ public class DefaultBatchProcessRunner implements BatchProcessRunner {
                     // 逐行兜底,同 CvProcessManager:处理异常不能让读线程退出,否则子进程会卡在写输出上
                     try {
                         log.info("[batch] {}", line);
-                        outputTelemetry.line(line, "batch", processName, runId,
+                        outputTelemetry.line(line, processType, processName, runId,
                                 process.pid(), null, source);
                     } catch (RuntimeException e) {
                         log.warn("批处理输出行处理失败,继续读取: {}", e.toString());
@@ -148,6 +150,42 @@ public class DefaultBatchProcessRunner implements BatchProcessRunner {
         }, "batch-drain-" + runId);
         drain.setDaemon(true);
         drain.start();
+    }
+
+    /**
+     * 这个运行器被课后批处理、人脸采集与球场标定共用。按命令行里的子命令区分类型,
+     * 否则在遥测里三者都记成 batch,运维无法分辨是哪类任务失败。
+     */
+    static String processType(List<String> command) {
+        for (int i = 1; i < command.size(); i++) {
+            String arg = command.get(i);
+            if ("enroll".equals(arg)) {
+                return "enroll";
+            }
+            if ("calibrate".equals(arg)) {
+                return "calibration";
+            }
+        }
+        return "batch";
+    }
+
+    /** 进程名取脚本文件名(python.exe 之类的解释器名无法区分任务),没有脚本时取可执行文件名 */
+    static String processName(List<String> command, String processType) {
+        if (command.isEmpty()) {
+            return processType;
+        }
+        for (int i = 1; i < command.size(); i++) {
+            String arg = command.get(i);
+            if (arg.endsWith(".py") || arg.endsWith(".bat") || arg.endsWith(".cmd") || arg.endsWith(".sh")) {
+                return fileName(arg);
+            }
+        }
+        return fileName(command.get(0));
+    }
+
+    private static String fileName(String path) {
+        String name = new File(path.replace('\\', '/')).getName();
+        return name.length() <= 64 ? name : name.substring(0, 64);
     }
 
     private static String commandText(List<String> command) {

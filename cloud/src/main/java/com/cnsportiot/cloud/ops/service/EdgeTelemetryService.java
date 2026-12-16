@@ -26,4 +26,23 @@ public interface EdgeTelemetryService {
             OffsetDateTime from, OffsetDateTime to, int page, int size);
 
     EdgeTelemetrySummaryResponse summary(String edgeId, int windowHours);
+
+    /** 首屏用的遥测简报 */
+    EdgeTelemetryBrief brief(int windowHours);
+
+    /** 单条日志全文;不存在返回 null */
+    EdgeTelemetryLogResponse log(UUID id);
+
+    /** 单次进程运行详情;不存在返回 null */
+    EdgeProcessRunDetailResponse run(UUID runId, int recentLogs);
+
+    /** 窗口内归并后的错误(或告警) */
+    ErrorGroupListResponse topErrors(String edgeId, String level, int windowHours, int limit);
+
+    /** 各指标的最新值 */
+    MetricLatestResponse latestMetrics(String edgeId, int windowMinutes);
+
+    /** 指标时间序列;bucketSeconds ≤ 0 时自动选择 */
+    MetricSeriesResponse metricSeries(String edgeId, String metricName, String dimKey, String dimValue,
+                                      OffsetDateTime from, OffsetDateTime to, int bucketSeconds);
 }

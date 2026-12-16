@@ -15,14 +15,18 @@ import java.util.UUID;
  */
 public interface TokenUsageRecordRepository extends JpaRepository<TokenUsageRecord, UUID> {
 
-    /** 某账号自 {@code since} 起的合计 token(周配额判定用)。无记录返回 0 而非 null。 */
+    /**
+     * 某账号自 {@code since} 起的合计 token(周配额判定用)。无记录返回 0 而非 null。
+     * 会话摘要压缩的用量不计入配额,口径与 {@link com.cnsportiot.cloud.harness.usage.UsageSource#countsTowardQuota} 一致。
+     */
     @Query("""
             SELECT COALESCE(SUM(r.totalTokens), 0) FROM TokenUsageRecord r
             WHERE r.accountId = :accountId AND r.occurredAt >= :since
+              AND r.source <> 'MEMORY_SUMMARY'
             """)
     long sumTotalSince(@Param("accountId") UUID accountId, @Param("since") OffsetDateTime since);
 
-    /** 某账号自 {@code since} 起的输入/输出/次数明细(前端提示 + 个人审计)。 */
+    /** 某账号自 {@code since} 起的输入/输出/次数明细(前端提示 + 个人审计)。与配额同口径,不含会话摘要。 */
     @Query("""
             SELECT COALESCE(SUM(r.promptTokens), 0) AS promptTokens,
                    COALESCE(SUM(r.completionTokens), 0) AS completionTokens,
@@ -30,6 +34,7 @@ public interface TokenUsageRecordRepository extends JpaRepository<TokenUsageReco
                    COUNT(r) AS calls
             FROM TokenUsageRecord r
             WHERE r.accountId = :accountId AND r.occurredAt >= :since
+              AND r.source <> 'MEMORY_SUMMARY'
             """)
     UsageSum sumDetailSince(@Param("accountId") UUID accountId, @Param("since") OffsetDateTime since);
 

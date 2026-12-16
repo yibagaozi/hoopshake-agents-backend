@@ -3,6 +3,9 @@ package com.cnsportiot.edge.telemetry;
 import com.cnsportiot.edge.cloudsync.CloudIngestClient;
 import com.cnsportiot.edge.config.EdgeProperties;
 import lombok.extern.slf4j.Slf4j;
+import com.cnsportiot.edge.service.LessonContextService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -12,6 +15,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 @Slf4j
 @Component
@@ -20,13 +24,24 @@ public class EdgeTelemetryUploader {
     private final EdgeProperties properties;
     private final TelemetryCollector collector;
     private final CloudIngestClient cloudClient;
+    /** 取当前所选课程;用 ObjectProvider 延迟获取,避免与选课服务形成构造期循环依赖 */
+    private final ObjectProvider<LessonContextService> lessonContext;
+
+    @Autowired
+    public EdgeTelemetryUploader(EdgeProperties properties,
+                                 TelemetryCollector collector,
+                                 CloudIngestClient cloudClient,
+                                 ObjectProvider<LessonContextService> lessonContext) {
+        this.properties = properties;
+        this.collector = collector;
+        this.cloudClient = cloudClient;
+        this.lessonContext = lessonContext;
+    }
 
     public EdgeTelemetryUploader(EdgeProperties properties,
                                  TelemetryCollector collector,
                                  CloudIngestClient cloudClient) {
-        this.properties = properties;
-        this.collector = collector;
-        this.cloudClient = cloudClient;
+        this(properties, collector, cloudClient, null);
     }
 
     @Scheduled(fixedDelayString = "${hoopshake.edge.telemetry.flush-interval:5s}")
@@ -50,11 +65,19 @@ public class EdgeTelemetryUploader {
         List<Map<String, Object>> logs = new ArrayList<>();
         List<Map<String, Object>> metrics = new ArrayList<>();
         List<Map<String, Object>> runs = new ArrayList<>();
+        // 事件自身没带课程 id 时(算法输出、Java 日志都不带),补上当前所选课程,云端才能按课程筛选日志与指标
+        UUID currentLesson = currentLessonId();
         for (Object event : events) {
             if (event instanceof TelemetryLogEvent value) {
-                logs.add(toLog(value));
+                Map<String, Object> m = toLog(value);
+                m.putIfAbsent("lessonId", currentLesson);
+                m.values().removeIf(java.util.Objects::isNull);
+                logs.add(m);
             } else if (event instanceof TelemetryMetricEvent value) {
-                metrics.add(toMetric(value));
+                Map<String, Object> m = toMetric(value);
+                m.putIfAbsent("lessonId", currentLesson);
+                m.values().removeIf(java.util.Objects::isNull);
+                metrics.add(m);
             } else if (event instanceof TelemetryRunEvent value) {
                 runs.add(toRun(value));
             }
@@ -66,6 +89,18 @@ public class EdgeTelemetryUploader {
         body.put("metrics", metrics);
         body.put("runs", runs);
         return body;
+    }
+
+    private UUID currentLessonId() {
+        if (lessonContext == null) {
+            return null;
+        }
+        try {
+            LessonContextService svc = lessonContext.getIfAvailable();
+            return svc == null ? null : svc.context().map(c -> c.lessonId()).orElse(null);
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     private Map<String, Object> toLog(TelemetryLogEvent event) {

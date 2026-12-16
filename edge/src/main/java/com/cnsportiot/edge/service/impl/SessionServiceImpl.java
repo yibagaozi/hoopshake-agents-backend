@@ -2,12 +2,16 @@ package com.cnsportiot.edge.service.impl;
 
 import com.cnsportiot.contracts.error.BusinessException;
 import com.cnsportiot.contracts.error.ErrorCode;
+import com.cnsportiot.contracts.id.OccurrenceIds;
+import com.cnsportiot.contracts.id.TypedKeys;
 import com.cnsportiot.edge.service.LessonContextService;
 import com.cnsportiot.edge.camera.CameraRegistry;
 import com.cnsportiot.edge.capture.CaptureManager;
 import com.cnsportiot.edge.capture.RecordingManager;
+import com.cnsportiot.edge.cloudsync.CloudOutbox;
 import com.cnsportiot.edge.cloudsync.SessionBatchOrchestrator;
 import com.cnsportiot.edge.calibration.CalibrationService;
+import com.cnsportiot.edge.cv.CvLaunch;
 import com.cnsportiot.edge.cv.CvProcessManager;
 import com.cnsportiot.edge.config.EdgeProperties;
 import com.cnsportiot.edge.domain.CameraDescriptor;
@@ -31,6 +35,7 @@ import org.springframework.stereotype.Service;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -55,6 +60,7 @@ public class SessionServiceImpl implements SessionService {
     private final SessionBatchOrchestrator batchOrchestrator;
     private final CvProcessManager cvProcessManager;
     private final CalibrationService calibrationService;
+    private final CloudOutbox outbox;
 
     private final AtomicReference<RecordingSession> current = new AtomicReference<>();
 
@@ -66,7 +72,8 @@ public class SessionServiceImpl implements SessionService {
                               ObjectMapper objectMapper,
                               SessionBatchOrchestrator batchOrchestrator,
                               CvProcessManager cvProcessManager,
-                              CalibrationService calibrationService) {
+                              CalibrationService calibrationService,
+                              CloudOutbox outbox) {
         this.props = props;
         this.registry = registry;
         this.captureManager = captureManager;
@@ -76,6 +83,7 @@ public class SessionServiceImpl implements SessionService {
         this.batchOrchestrator = batchOrchestrator;
         this.cvProcessManager = cvProcessManager;
         this.calibrationService = calibrationService;
+        this.outbox = outbox;
     }
 
     @Override
@@ -99,6 +107,9 @@ public class SessionServiceImpl implements SessionService {
         }
 
         UUID sessionId = UUID.randomUUID();
+        // 课次 = 课程 + 学校时区的今天。云端用同样的算法核对,时区两端必须一致
+        LocalDate occurrenceDate = lessonId == null ? null : LocalDate.now(props.getLive().zoneId());
+        UUID occurrenceId = lessonId == null ? null : OccurrenceIds.of(lessonId, occurrenceDate);
         Path dataDir = sessionDir(sessionId);
         try {
             Files.createDirectories(dataDir);
@@ -108,7 +119,7 @@ public class SessionServiceImpl implements SessionService {
         }
 
         RecordingSession session = new RecordingSession(
-                sessionId, lessonId, dataDir.toString(), OffsetDateTime.now());
+                sessionId, lessonId, occurrenceId, occurrenceDate, dataDir.toString(), OffsetDateTime.now());
 
         List<String> online = requireAnyOnline();
         List<RecordingSegment> segments;
@@ -123,6 +134,7 @@ public class SessionServiceImpl implements SessionService {
         current.set(session);
 
         writeMeta(session);
+        reportToCloud(session, "CREATED");
 
         // 标定闸:没有本课标定产物就跑 CV,三角化不可用、角度不可信,提示只会是噪声。
         // 故上课先查 data/calibration/live_{课程id}/;缺则按配置自动拉一次标定,
@@ -132,18 +144,18 @@ public class SessionServiceImpl implements SessionService {
             calibrated = calibrationService.ensureReady(lessonId.toString());
         }
 
-        // 按 session(=课程 id)拉起 CV 推理:算法据此加载该课注册的人脸库,identity 才能对上。
-        // 无课程的纯录制则传 null → 用 cv.default-session(无注册库=无身份)。cv.enabled=false 时 no-op。
+        // 拉起 CV 推理:人脸库与标定按课程取,直播产物按课次分目录(每周一份)。
+        // 无课程的纯录制用 cv.default-session(无注册库=无身份)。cv.enabled=false 时 no-op。
+        // 同一节课中途重开一段录制时参数不变,CV 不会重启
         if (calibrated || !props.getCalibration().isBlockCvWhenMissing()) {
-            cvProcessManager.start(lessonId != null ? lessonId.toString() : null);
+            cvProcessManager.start(CvLaunch.forRecording(lessonId, occurrenceId, sessionId));
         } else {
             log.warn("标定未就绪,本次不启动 CV(录制照常) lessonId={};"
                     + "标定完成后可经 POST /local/cv/start?session={} 手动启动", lessonId, lessonId);
         }
 
-        // TODO 预留:落 spool 一条 §10.1 事件(status=CREATED),联网后补传
-        log.info("会话已开始 sessionId={} lessonId={} 录制 {} 路 dataDir={}",
-                sessionId, lessonId, online.size(), dataDir);
+        log.info("会话已开始 sessionId={} lessonId={} occurrenceId={} 录制 {} 路 dataDir={}",
+                sessionId, lessonId, occurrenceId, online.size(), dataDir);
         return toResponse(session);
     }
 
@@ -184,7 +196,7 @@ public class SessionServiceImpl implements SessionService {
         recordingManager.stopSegment();
         session.end(OffsetDateTime.now());
         writeMeta(session);
-        // TODO 预留:落 spool 一条 §10.1 事件(status=RECORDED,带 dataDir/recordedAt),联网后补传
+        reportToCloud(session, "RECORDED");
         log.info("会话已结束 sessionId={} 片段数={}", session.sessionId(), session.segments().size());
 
         // 下课 → 批处理 → sessionProcessed 编排。非阻塞:开关关闭时即 no-op,
@@ -268,11 +280,45 @@ public class SessionServiceImpl implements SessionService {
         return Path.of(props.getDataRoot(), "sessions", sessionId.toString());
     }
 
-    /** meta.json 与录制文件同目录,便于后续 pipeline 定位会话上下文 */
+    /**
+     * 开录与下课时把录制登记到云端,带上课程与课次。经待发队列投递:断网时保留在磁盘上重试,
+     * 云端按状态只进不退合并,重复或乱序送达都安全。
+     * 开录即登记,教师端的课堂实况才能在上课期间看到这段录制,直播片段也才有录制记录可挂。
+     */
+    private void reportToCloud(RecordingSession s, String status) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (s.lessonId() != null) {
+            body.put("lessonId", s.lessonId().toString());
+            body.put("occurrenceId", s.occurrenceId().toString());
+            body.put("occurrenceDate", s.occurrenceDate().toString());
+        }
+        body.put("status", status);
+        body.put("dataDir", s.dataDir());
+        body.put("recordedAt", s.startedAt().toString());
+        try {
+            outbox.submit(CloudOutbox.Kind.SESSION, s.sessionId(), body);
+        } catch (RuntimeException e) {
+            // 登记失败不能挡住开录与下课
+            log.warn("录制状态登记入队失败 sessionId={} status={}: {}", s.sessionId(), status, e.toString());
+        }
+    }
+
+    /**
+     * meta.json 与录制文件同目录,便于后续 pipeline 定位会话上下文。
+     * 课程与课次以这里为准;算法交接文件里的同名字段只作参考,见 {@link com.cnsportiot.edge.domain.SessionMeta}。
+     */
     private void writeMeta(RecordingSession session) {
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put("sessionId", session.sessionId());
         meta.put("lessonId", session.lessonId());
+        meta.put("occurrenceId", session.occurrenceId());
+        meta.put("occurrenceDate", session.occurrenceDate() == null ? null : session.occurrenceDate().toString());
+        // 传给算法时用的带类型前缀的键,算法侧据此核对目录与事件归属
+        Map<String, Object> keys = new LinkedHashMap<>();
+        keys.put("lesson", session.lessonId() == null ? null : session.lessonId().toString());
+        keys.put("occurrence", TypedKeys.occurrence(session.occurrenceId()));
+        keys.put("recording", TypedKeys.recording(session.sessionId()));
+        meta.put("keys", keys);
         meta.put("edgeId", props.getEdgeId());
         meta.put("state", session.state());
         meta.put("startedAt", session.startedAt());
@@ -290,7 +336,7 @@ public class SessionServiceImpl implements SessionService {
     private SessionResponse toResponse(RecordingSession s) {
         return new SessionResponse(s.sessionId(), s.lessonId(), s.state(),
                 s.dataDir(), s.startedAt(), s.endedAt(), toSegmentItems(s),
-                currentlyUnavailable(s));
+                currentlyUnavailable(s), s.occurrenceId(), s.occurrenceDate());
     }
 
     /** 已配置但本段未在录的机位 = 开录时离线被跳过的 */

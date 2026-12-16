@@ -21,7 +21,7 @@ public class GetEdgeDeviceTool implements AgentTool {
 
     private static final ToolSpec SPEC = ToolSpec.readOnly(
             "get_edge_device",
-            "查单台场边设备明细:上报状态、派生健康态、cpu/温度/fps 等指标、app/固件版本、ip、lastError、最后心跳时间。"
+            "查单台场边设备明细:上报状态、派生健康态、cpu/温度/fps 等指标、app/固件版本、ip、lastError、最后在线时间(心跳或遥测上报)。"
                     + "deviceId 必填(可先用 list_edge_devices 拿到)。设备不存在时返回 found=false 说明。",
             "正在查看该设备明细…",
             """
@@ -53,7 +53,7 @@ public class GetEdgeDeviceTool implements AgentTool {
         }
         EdgeDeviceResponse d = ops.edgeDevice(deviceId);
         if (d == null) {
-            return new NotFound(deviceId, false, "设备不存在或从未上报心跳");
+            return new NotFound(deviceId, false, "设备不存在,或从未上报心跳与遥测");
         }
         return d;
     }

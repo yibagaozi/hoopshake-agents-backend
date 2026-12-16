@@ -3,10 +3,12 @@ package com.cnsportiot.cloud.ops.service.impl;
 import com.cnsportiot.cloud.common.PageResponses;
 import com.cnsportiot.cloud.config.AgentProperties;
 import com.cnsportiot.cloud.domain.entity.ChatMessage;
+import com.cnsportiot.cloud.domain.enums.ChatSurface;
 import com.cnsportiot.cloud.domain.enums.MessageRole;
 import com.cnsportiot.cloud.dto.response.ChatDtos.*;
 import com.cnsportiot.cloud.harness.llm.LlmGateway;
 import com.cnsportiot.cloud.harness.llm.Tier;
+import com.cnsportiot.cloud.harness.memory.ConversationMemoryService;
 import com.cnsportiot.cloud.harness.ratelimit.LlmStreamBulkhead;
 import com.cnsportiot.cloud.harness.ratelimit.TokenBucketRateLimiter;
 import com.cnsportiot.cloud.harness.tool.AgentTool;
@@ -27,7 +29,6 @@ import com.cnsportiot.contracts.error.BusinessException;
 import com.cnsportiot.contracts.error.ErrorCode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -50,7 +51,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @RequiredArgsConstructor
 public class OpsChatServiceImpl implements OpsChatService {
 
-    private static final int HISTORY_WINDOW = 10;
     private static final long HEARTBEAT_SECONDS = 15L;
 
     private final OpsChatSessionRepository sessionRepo;
@@ -61,6 +61,7 @@ public class OpsChatServiceImpl implements OpsChatService {
     private final TokenBucketRateLimiter askRateLimiter;
     private final LlmStreamBulkhead bulkhead;
     private final TokenUsageService tokenUsageService;
+    private final ConversationMemoryService conversationMemory;
 
     private final ScheduledExecutorService heartbeat = Executors.newScheduledThreadPool(2, r -> {
         Thread t = new Thread(r, "ops-chat-sse-heartbeat");
@@ -137,7 +138,10 @@ public class OpsChatServiceImpl implements OpsChatService {
         ActiveRun run = null;
         boolean started = false;
         try {
-            List<LlmGateway.Turn> history = loadHistory(sessionId);
+            // 短期记忆:窗口 + 滚动摘要。排障对话常常很长,早先确认过的现象与排除过的原因靠摘要保住
+            ConversationMemoryService.Context memory =
+                    conversationMemory.load(sessionId, ChatSurface.OPS, ownerAccountId, Role.ADMIN);
+            List<LlmGateway.Turn> history = memory.recent();
             messageRepo.save(newMessage(sessionId, MessageRole.USER, request.content()));
             ChatMessage shell = messageRepo.save(newMessage(sessionId, MessageRole.ASSISTANT, ""));
             touchTitleIfBlank(sessionId, request.content());
@@ -146,7 +150,7 @@ public class OpsChatServiceImpl implements OpsChatService {
             send(emitter, "meta", new ChatMetaEvent(shell.getId(), sessionId));
 
             Tier tier = Tier.STANDARD;
-            String system = buildSystemPrompt();
+            String system = memory.applyTo(buildSystemPrompt());
 
             List<AgentTool> tools = props.getTools().isExposeInChat()
                     ? toolRegistry.byScope(ScopeKind.OPS) : List.of();
@@ -261,31 +265,33 @@ public class OpsChatServiceImpl implements OpsChatService {
                - 错误码含义用 lookup_error_code(直读枚举,永远最新);配置/阈值用 get_runtime_config(读运行时活值)。
                - 业务量用 get_business_counts;Agent 表现用 get_agent_quality;系统健康用 get_system_health。
                - 设备排障用 list_edge_devices(可传 OFFLINE/STALE 只看异常)+ get_edge_device 看单盒子明细。
+               - 场边运行情况用遥测:get_edge_telemetry_summary 看各设备的错误数、归并后的高频错误、在跑与失败的进程;
+                 search_edge_logs 取日志原文;get_edge_metrics 看磁盘、CPU、CV 进程与推流连接等指标的当前值和走势;
+                 get_edge_process_runs 看 cv/batch/enroll/calibration 每次运行的状态、退出码与日志。
+               - 模型用量与成本用 get_token_usage。
 
                诊断套路:
-               - 健康巡检:overview →(有异常)system_health + list_edge_devices(OFFLINE)→ 一句话结论 + 异常清单 + 优先处置。
+               - 健康巡检:overview →(有异常)system_health + list_edge_devices(OFFLINE)+ get_edge_telemetry_summary
+                 → 一句话结论 + 异常清单 + 优先处置。
                - 容量/业务量:business_counts → 规模现状(趋势曲线引导去 Grafana/看板)。
                - Agent 质量:agent_quality + system_health → 降级/工具错误归因(RAG?越权?熔断打开?)+ 建议。
-               - 场边排障:list_edge_devices(OFFLINE|STALE)+ get_edge_device +(有错误码)lookup_error_code → 定位 + 可能原因 + 处置步骤。
+               - 场边排障:list_edge_devices(OFFLINE|STALE)+ get_edge_device → get_edge_telemetry_summary(edgeId)
+                 → 对高频错误用 search_edge_logs(keyword 或 runId)取原文 → 必要时 get_edge_metrics 核对磁盘、CV 状态
+                 → 定位 + 可能原因 + 处置步骤。
+               - 算法进程异常(CV 反复重启、批处理失败、采集或标定失败):get_edge_process_runs(status=FAILED 或 processType)
+                 → 对具体 runId 再调一次看退出码与日志。退出码 70 是算法看门狗退出。
                - 错误码/配置:lookup_error_code + get_runtime_config → 讲清 4xxxx/5xxxx 并关联当前阈值(如"42900 限流:当前 burst=8/每分钟 30")。
+               - 用量:get_token_usage → 总量、来源拆分、高用量账号,结合配额配置判断是否异常。
+
+               遥测的解读:
+               - 设备离线时,它最后上报为 RUNNING 的进程真实状态未知,不要当成仍在运行。
+               - 名字以 .total 或 .count 结尾的指标是累计值,看增量而不是绝对值。
+               - 窗口内没有遥测时,先说明可能是场边未开启遥测或连不上云端,不要据此判断设备没有问题。
 
                输出:引用具体数字与阈值;给健康判断(正常/关注/告警)+ 归因 + 2-3 条可执行的下一步。
                边界:你只诊断与建议,绝不执行重启/清缓存/切模型/改配置等动作;涉及动作,明确让运维在台上人工操作。
                     数据不足或工具报错时如实说明,不编造。
                """;
-    }
-
-    private List<LlmGateway.Turn> loadHistory(UUID sessionId) {
-        List<ChatMessage> recent = messageRepo.findByChatSessionIdOrderByCreatedAtDesc(
-                sessionId, PageRequest.of(0, HISTORY_WINDOW));
-        List<LlmGateway.Turn> turns = new ArrayList<>(recent.size());
-        for (int i = recent.size() - 1; i >= 0; i--) {
-            ChatMessage m = recent.get(i);
-            if (m.getContent() == null || m.getContent().isBlank()) continue;
-            turns.add(new LlmGateway.Turn(
-                    m.getRole() == MessageRole.ASSISTANT ? "assistant" : "user", m.getContent()));
-        }
-        return turns;
     }
 
     private void touchTitleIfBlank(UUID sessionId, String firstUserText) {

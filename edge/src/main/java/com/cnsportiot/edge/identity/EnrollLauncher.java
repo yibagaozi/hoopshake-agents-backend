@@ -7,6 +7,7 @@ import com.cnsportiot.edge.cv.BatchProcessRunner;
 import com.cnsportiot.edge.exception.EdgeErrorCode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.stereotype.Service;
@@ -57,18 +58,28 @@ public class EnrollLauncher {
     private final EdgeProperties props;
     private final BatchProcessRunner runner;
     private final TaskExecutor enrollExecutor;
+    /** 注册成功后清掉该课旧的 stu_XX 绑定;测试构造时可为空 */
+    private final IdentityBindingStore bindings;
 
     /** 各 session 最近一次运行态(前端按 session 轮询)。 */
     private final Map<String, EnrollRunStatus> runs = new ConcurrentHashMap<>();
     /** 正在跑的 session;null=空闲。单飞闸:非空即拒新任务。 */
     private final AtomicReference<String> active = new AtomicReference<>();
 
+    @Autowired
     public EnrollLauncher(EdgeProperties props,
                           BatchProcessRunner runner,
-                          @Qualifier("enrollExecutor") TaskExecutor enrollExecutor) {
+                          @Qualifier("enrollExecutor") TaskExecutor enrollExecutor,
+                          IdentityBindingStore bindings) {
         this.props = props;
         this.runner = runner;
         this.enrollExecutor = enrollExecutor;
+        this.bindings = bindings;
+    }
+
+    /** 不关心绑定清理的场景(测试) */
+    EnrollLauncher(EdgeProperties props, BatchProcessRunner runner, TaskExecutor enrollExecutor) {
+        this(props, runner, enrollExecutor, null);
     }
 
     /**
@@ -278,6 +289,14 @@ public class EnrollLauncher {
                     ? new EnrollRunStatus(session, EnrollState.SUCCEEDED, 0, "采集完成", startedAt, OffsetDateTime.now())
                     : new EnrollRunStatus(session, EnrollState.FAILED, code,
                             "采集进程非零退出: " + code, startedAt, OffsetDateTime.now());
+            if (code == 0 && bindings != null) {
+                // 算法重新注册会从 stu_00 重新编号,该课旧的 stu_XX 绑定已不可信
+                int cleared = bindings.clearLessonBindings(session);
+                if (cleared > 0) {
+                    log.info("课程重新注册完成,清除旧的现场绑定 {} 条,请在注册页重新绑定学号 session={}",
+                            cleared, session);
+                }
+            }
         } catch (RuntimeException e) {
             log.warn("人脸采集进程失败 session={}", session, e);
             result = new EnrollRunStatus(session, EnrollState.FAILED, null,

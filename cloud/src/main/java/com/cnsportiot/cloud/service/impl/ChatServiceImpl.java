@@ -4,12 +4,15 @@ import com.cnsportiot.cloud.common.PageResponses;
 import com.cnsportiot.cloud.config.AgentProperties;
 import com.cnsportiot.cloud.domain.entity.ChatMessage;
 import com.cnsportiot.cloud.domain.entity.ChatSession;
+import com.cnsportiot.cloud.domain.enums.ChatSurface;
 import com.cnsportiot.cloud.domain.enums.MessageRole;
 import com.cnsportiot.cloud.dto.request.ChatRequests.ChatAskRequest;
 import com.cnsportiot.cloud.dto.request.ChatRequests.CreateChatSessionRequest;
 import com.cnsportiot.cloud.dto.response.ChatDtos.*;
 import com.cnsportiot.cloud.harness.llm.LlmGateway;
 import com.cnsportiot.cloud.harness.llm.Tier;
+import com.cnsportiot.cloud.harness.memory.ConversationMemoryService;
+import com.cnsportiot.cloud.harness.memory.StudentMemoryService;
 import com.cnsportiot.cloud.harness.rag.RagStore;
 import com.cnsportiot.cloud.harness.rag.Snippet;
 import com.cnsportiot.cloud.harness.ratelimit.LlmStreamBulkhead;
@@ -55,7 +58,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @RequiredArgsConstructor
 public class ChatServiceImpl implements ChatService {
 
-    private static final int HISTORY_WINDOW = 10;
     private static final long HEARTBEAT_SECONDS = 15L;
 
     private final ChatSessionRepository sessionRepo;
@@ -68,6 +70,8 @@ public class ChatServiceImpl implements ChatService {
     private final TokenBucketRateLimiter askRateLimiter;
     private final LlmStreamBulkhead bulkhead;
     private final TokenUsageService tokenUsageService;
+    private final ConversationMemoryService conversationMemory;
+    private final StudentMemoryService studentMemory;
 
     private final ScheduledExecutorService heartbeat = Executors.newScheduledThreadPool(2, r -> {
         Thread t = new Thread(r, "chat-sse-heartbeat");
@@ -150,8 +154,10 @@ public class ChatServiceImpl implements ChatService {
         boolean started = false;
 
         try {
-            // 上下文窗口(取本轮新消息之前的历史)
-            List<LlmGateway.Turn> history = loadHistory(sessionId);
+            // 短期记忆:最近消息原样带入,更早的部分以滚动摘要形式进系统提示词(取本轮新消息之前的历史)
+            ConversationMemoryService.Context memory =
+                    conversationMemory.load(sessionId, ChatSurface.STUDENT, accountId, Role.STUDENT);
+            List<LlmGateway.Turn> history = memory.recent();
 
             // 落 USER + ASSISTANT 空壳
             messageRepo.save(newMessage(sessionId, MessageRole.USER, request.content()));
@@ -186,7 +192,7 @@ public class ChatServiceImpl implements ChatService {
             // 调试可视:把本轮注入的召回片段推给前端(生产前端可忽略此事件)
             send(emitter, "rag", new ChatRagEvent(ragHits.stream()
                     .map(s -> new RagHit(s.docId(), s.sectionTitle(), s.score())).toList()));
-            String system = buildSystemPrompt(ragHits, decision);
+            String system = memory.applyTo(buildSystemPrompt(ragHits, decision)) + longTermBlock(studentId);
 
             run = new ActiveRun(sessionId, shell.getId(), emitter);
             run.decision = decision;
@@ -455,17 +461,15 @@ public class ChatServiceImpl implements ChatService {
         return detail;
     }
 
-    private List<LlmGateway.Turn> loadHistory(UUID sessionId) {
-        List<ChatMessage> recent = messageRepo.findByChatSessionIdOrderByCreatedAtDesc(
-                sessionId, PageRequest.of(0, HISTORY_WINDOW));
-        List<LlmGateway.Turn> turns = new ArrayList<>(recent.size());
-        for (int i = recent.size() - 1; i >= 0; i--) {   // 翻转为正序
-            ChatMessage m = recent.get(i);
-            if (m.getContent() == null || m.getContent().isBlank()) continue;   // 跳过空壳
-            turns.add(new LlmGateway.Turn(
-                    m.getRole() == MessageRole.ASSISTANT ? "assistant" : "user", m.getContent()));
+    /** 长期学情记忆片段;失败不影响对话 */
+    private String longTermBlock(UUID studentId) {
+        try {
+            String block = studentMemory.promptBlock(studentId);
+            return block == null ? "" : block;
+        } catch (RuntimeException e) {
+            log.warn("学情记忆召回失败,本轮不注入 studentId={}: {}", studentId, e.toString());
+            return "";
         }
-        return turns;
     }
 
     private void touchTitleIfBlank(UUID sessionId, String firstUserText) {

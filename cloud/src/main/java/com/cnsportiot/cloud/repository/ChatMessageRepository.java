@@ -20,6 +20,12 @@ public interface ChatMessageRepository extends JpaRepository<ChatMessage, UUID> 
     /** 取最近若干轮(倒序取,调用方再翻转)组上下文窗口。 */
     List<ChatMessage> findByChatSessionIdOrderByCreatedAtDesc(UUID chatSessionId, Pageable pageable);
 
+    /** 某时刻之后的消息,正序。会话摘要压缩时取游标之后的区间 */
+    List<ChatMessage> findByChatSessionIdAndCreatedAtAfterOrderByCreatedAtAsc(UUID chatSessionId, OffsetDateTime after);
+
+    /** 会话全部消息,正序。会话还没有摘要、首次压缩时用 */
+    List<ChatMessage> findAllByChatSessionIdOrderByCreatedAtAsc(UUID chatSessionId);
+
     /** 统计会话内某角色的消息数(协助触发:数学生提问轮次) */
     long countByChatSessionIdAndRole(UUID chatSessionId, MessageRole role);
 

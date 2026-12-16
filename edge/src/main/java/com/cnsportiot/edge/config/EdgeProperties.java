@@ -54,6 +54,8 @@ public class EdgeProperties {
 
     private Storage storage = new Storage();
 
+    private Outbox outbox = new Outbox();
+
     @Getter
     @Setter
     public static class Camera {
@@ -112,8 +114,10 @@ public class EdgeProperties {
          */
         private boolean autoStart = false;
         /**
-         * 完整命令行,首元素为可执行文件。可含占位符 {@code {session}},启动时替换成实际 session
-         * (= 课程 id / 手动指定 / default-session),让算法 {@code run --session/--gallery-session} 对上注册库。
+         * 完整命令行,首元素为可执行文件。占位符:{@code {lesson}} 课程 id(人脸库、标定、同步偏移的作用域)、
+         * {@code {occurrence}} 课次键 occ_&lt;uuid&gt;(直播产物的作用域)、{@code {recording}} 录制键 rec_&lt;uuid&gt;、
+         * {@code {calibDir}} 本课标定目录;旧占位符 {@code {session}} 等同 {@code {lesson}}。
+         * 见 {@link com.cnsportiot.edge.cv.CvLaunch}。
          */
         private List<String> command = new ArrayList<>();
         private String workDir;
@@ -158,6 +162,38 @@ public class EdgeProperties {
         private boolean enabled = true;
         /** 算法在 session 目录下写的交接文件相对路径(cloud 就绪载荷)。 */
         private String handoffRelPath = "cloud/ingest.json";
+        /**
+         * 批处理片段出云时替换该录制已有的片段。直播期间按单机位二维结果先落了一批片段,
+         * 课后批处理的三维结果更准确,且两者的片段序号都从 0 开始:不替换的话云端会把批处理片段当作重复丢弃。
+         */
+        private boolean replaceLiveClips = true;
+        /** 出云未全部成功(或有交接文件但从未出云)的录制,每隔多久重试一次;0 或负数 = 不自动重试 */
+        private Duration retryInterval = Duration.ofMinutes(5);
+        /** 单个录制自动重试出云的次数上限,超过后只能手动 POST /local/session/{id}/publish */
+        private int retryMaxAttempts = 12;
+        /** 只自动重试下课不超过这么久的录制 */
+        private Duration retryMaxAge = Duration.ofDays(7);
+    }
+
+    /**
+     * 课堂事件待发队列:录制登记、直播动作片段、即时反馈先写到本地磁盘,再投递云端。
+     * 断网或云端不可用时保留在磁盘上按退避重试,场边程序重启后继续投递;云端各接口幂等,重复投递无副作用。
+     */
+    @Getter
+    @Setter
+    public static class Outbox {
+        /** 关闭后退回"直接发送、失败即丢"的旧行为 */
+        private boolean enabled = true;
+        /** 队列目录;留空 = {data-root}/outbox */
+        private String dir;
+        /** 单次请求最多携带的条数 */
+        private int batchSize = 100;
+        /** 条目在磁盘上最多保留多久,超过即放弃并告警 */
+        private Duration maxAge = Duration.ofDays(7);
+        /** 待发条数上限,超过时丢弃最旧的 */
+        private int maxItems = 50_000;
+        /** 连续失败时的最大退避间隔 */
+        private Duration maxBackoff = Duration.ofSeconds(60);
     }
 
     /**
@@ -172,13 +208,25 @@ public class EdgeProperties {
         private boolean enabled = false;
         /** 下课(stop)是否自动触发;false 时只能经 {@code POST /local/session/{id}/process} 手动触发。 */
         private boolean autoOnStop = true;
-        /** 批处理命令行模板,首元素为可执行文件;支持占位符 {sessionId} {dataDir} {rawDir} {cloudDir}。 */
+        /**
+         * 批处理命令行模板,首元素为可执行文件。占位符:{sessionId}(录制 id) {dataDir} {rawDir} {cloudDir},
+         * 以及归属 {lessonId} {occurrenceId} {occurrenceKey}(occ_&lt;uuid&gt;) {recordingKey}(rec_&lt;uuid&gt;)。
+         * 推荐只用 {manifest}:每次运行前写出的输入清单 {dataDir}/batch/input.json,
+         * 列出各机位的录像分段、归属、标定与人脸库位置以及交接文件应写到哪里,算法不必了解边缘端的目录布局。
+         */
         private List<String> command = new ArrayList<>();
         private String workDir;
         /** 注入子进程的环境变量;python 建议 PYTHONUNBUFFERED=1。 */
         private Map<String, String> env = new LinkedHashMap<>();
         /** 单次批处理墙钟上限,超时强杀且不出云。 */
         private Duration timeout = Duration.ofMinutes(30);
+        /** 批量补跑(POST /local/batch/process-pending)时,已失败这么多次的录制不再自动重跑;单个手动触发不受限 */
+        private int maxAttempts = 3;
+        /**
+         * 上课录制期间拒绝手动触发与批量补跑(批处理与直播推理争用 GPU,会拖慢课堂实时反馈)。
+         * 下课自动触发不受影响;确需在录制中运行时请求带 force=true。
+         */
+        private boolean blockWhileRecording = true;
     }
 
     /**
@@ -195,6 +243,15 @@ public class EdgeProperties {
         private String bindingRelPath = "identity/bindings.json";
         /** 缺身份绑定时:是否仍把动作以“未归属”落库(false=只上屏不落库)。 */
         private boolean persistUnbound = false;
+        /**
+         * 学校所在时区,用来确定"今天"是哪一天、从而推导课次 id。
+         * 必须与云端 hoopshake.schedule.zone 一致,否则两端对同一节课算出的课次 id 不同,录制上报会被云端拒绝。
+         */
+        private String zone = "Asia/Shanghai";
+
+        public java.time.ZoneId zoneId() {
+            return java.time.ZoneId.of(zone);
+        }
     }
 
     /**

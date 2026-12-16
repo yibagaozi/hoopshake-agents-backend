@@ -20,6 +20,17 @@ public final class UsageSource {
     /** 路由意图分类等 FAST 档短补全。 */
     public static final String ROUTER = "ROUTER";
 
+    /**
+     * 会话摘要压缩。系统为维持上下文质量而发起,不是用户主动提问,
+     * 记账留档但不计入周配额(见 {@link #countsTowardQuota})。
+     */
+    public static final String MEMORY_SUMMARY = "MEMORY_SUMMARY";
+
     /** 其它/未归类。 */
     public static final String OTHER = "OTHER";
+
+    /** 该来源的用量是否计入账号周配额 */
+    public static boolean countsTowardQuota(String source) {
+        return !MEMORY_SUMMARY.equals(source);
+    }
 }

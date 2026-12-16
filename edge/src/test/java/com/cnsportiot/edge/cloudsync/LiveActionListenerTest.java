@@ -1,6 +1,7 @@
 package com.cnsportiot.edge.cloudsync;
 
 import com.cnsportiot.contracts.enums.FeedbackSeverity;
+import com.cnsportiot.contracts.id.OccurrenceIds;
 import com.cnsportiot.edge.config.EdgeProperties;
 import com.cnsportiot.edge.domain.enums.SessionState;
 import com.cnsportiot.edge.dto.SessionDtos.SessionResponse;
@@ -17,11 +18,11 @@ import com.cnsportiot.edge.service.SessionService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
-import org.springframework.core.task.SyncTaskExecutor;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.file.Path;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -49,7 +50,24 @@ class LiveActionListenerTest {
     }
 
     private SessionResponse recording() {
-        return new SessionResponse(SID, null, SessionState.RECORDING, "dir", null, null, List.of(), List.of());
+        return new SessionResponse(SID, null, SessionState.RECORDING, "dir", null, null, List.of(), List.of(),
+                null, null);
+    }
+
+    private static final UUID LESSON = UUID.fromString("cccccccc-0000-0000-0000-000000000001");
+    private static final LocalDate DAY = LocalDate.of(2026, 10, 14);
+    private static final UUID OCC = OccurrenceIds.of(LESSON, DAY);
+
+    /** 周期课上课中:有课程、有课次 */
+    private SessionResponse recordingLesson() {
+        return new SessionResponse(SID, LESSON, SessionState.RECORDING, "dir", null, null, List.of(), List.of(),
+                OCC, DAY);
+    }
+
+    private Map<String, Object> payload(String algoSession) {
+        Map<String, Object> m = payload();
+        m.put("session_id", algoSession);
+        return m;
     }
 
     private Map<String, Object> payload() {
@@ -97,15 +115,15 @@ class LiveActionListenerTest {
         RealtimeRuleEngine engine = mock(RealtimeRuleEngine.class);
         when(engine.evaluate(any())).thenReturn(List.of(elbowLowHit()));
         FeedbackForwarder forwarder = mock(FeedbackForwarder.class);
-        CloudIngestClient cloud = mock(CloudIngestClient.class);
+        CloudOutbox outbox = mock(CloudOutbox.class);
 
         IdentityBindingStore bindings = new IdentityBindingStore(p, mapper);
         bindings.load();
         bindings.bind("stu_00", null, new Binding("2021001", STU.toString(), "张三"));
 
         LiveActionListener listener = new LiveActionListener(
-                pub, bindings, ss, engine, new CheckpointProperties(), forwarder, cloud,
-                new SyncTaskExecutor(), p, mapper);
+                pub, bindings, ss, engine, new CheckpointProperties(), forwarder, outbox,
+                new LiveClipIndex(p, mapper), p, mapper);
 
         listener.onEdgeEvent(new EdgeEvent(WsEventType.ACTION_FINALIZED, payload()));
 
@@ -115,9 +133,10 @@ class LiveActionListenerTest {
         verify(forwarder).enqueue(eq(SID), any(RuleHit.class));
 
         // 落库:studentNo + studentId + score.release_angles
-        ArgumentCaptor<List<Map<String, Object>>> cap = ArgumentCaptor.forClass(List.class);
-        verify(cloud).pushActionClips(eq(SID), cap.capture());
-        Map<String, Object> clip = cap.getValue().get(0);
+        // 片段交给待发队列(先落盘再投递),不再直接调云端
+        ArgumentCaptor<Map<String, Object>> cap = ArgumentCaptor.forClass(Map.class);
+        verify(outbox).submit(eq(CloudOutbox.Kind.ACTION_CLIP), eq(SID), cap.capture());
+        Map<String, Object> clip = cap.getValue();
         assertThat(clip).containsEntry("studentNo", "2021001")
                 .containsEntry("actionType", "free_throw")
                 .containsEntry("shotMade", true)
@@ -136,21 +155,21 @@ class LiveActionListenerTest {
         when(ss.current()).thenReturn(recording());
         RealtimeRuleEngine engine = mock(RealtimeRuleEngine.class);
         when(engine.evaluate(any())).thenReturn(List.of());
-        CloudIngestClient cloud = mock(CloudIngestClient.class);
+        CloudOutbox outbox = mock(CloudOutbox.class);
 
         IdentityBindingStore bindings = new IdentityBindingStore(p, mapper);
         bindings.load();   // 空:该人脸没绑过学号
 
         LiveActionListener listener = new LiveActionListener(
                 pub, bindings, ss, engine, new CheckpointProperties(),
-                mock(FeedbackForwarder.class), cloud, new SyncTaskExecutor(), p, mapper);
+                mock(FeedbackForwarder.class), outbox, new LiveClipIndex(p, mapper), p, mapper);
 
         listener.onEdgeEvent(new EdgeEvent(WsEventType.ACTION_FINALIZED, payload()));
         listener.onEdgeEvent(new EdgeEvent(WsEventType.ACTION_FINALIZED, payload()));  // 同一身份 → 去抖
 
         verify(pub, times(1)).publish(eq(WsEventType.ENROLL_NEEDED), any());  // 只提醒一次
         verify(pub, times(2)).publish(eq(WsEventType.ACTION_FOCUS), any());   // 大屏每次仍聚焦
-        verify(cloud, never()).pushActionClips(any(), anyList());              // 未绑定不落库
+        verify(outbox, never()).submit(any(), any(), any());              // 未绑定不落库
     }
 
     @Test
@@ -161,7 +180,7 @@ class LiveActionListenerTest {
         when(ss.current()).thenReturn(SessionResponse.idle());
         RealtimeRuleEngine engine = mock(RealtimeRuleEngine.class);
         when(engine.evaluate(any())).thenReturn(List.of());
-        CloudIngestClient cloud = mock(CloudIngestClient.class);
+        CloudOutbox outbox = mock(CloudOutbox.class);
 
         IdentityBindingStore bindings = new IdentityBindingStore(p, mapper);
         bindings.load();
@@ -169,11 +188,82 @@ class LiveActionListenerTest {
 
         LiveActionListener listener = new LiveActionListener(
                 pub, bindings, ss, engine, new CheckpointProperties(),
-                mock(FeedbackForwarder.class), cloud, new SyncTaskExecutor(), p, mapper);
+                mock(FeedbackForwarder.class), outbox, new LiveClipIndex(p, mapper), p, mapper);
 
         listener.onEdgeEvent(new EdgeEvent(WsEventType.ACTION_FINALIZED, payload()));
 
         verify(pub).publish(eq(WsEventType.ACTION_FOCUS), any());
-        verify(cloud, never()).pushActionClips(any(), anyList());
+        verify(outbox, never()).submit(any(), any(), any());
+    }
+
+    // ---- 课次作用域 ----
+
+    private LiveActionListener listener(EdgeProperties p, EdgeEventPublisher pub, SessionService ss,
+                                        IdentityBindingStore bindings, CloudOutbox outbox) {
+        RealtimeRuleEngine engine = mock(RealtimeRuleEngine.class);
+        when(engine.evaluate(any())).thenReturn(List.of());
+        return new LiveActionListener(pub, bindings, ss, engine, new CheckpointProperties(),
+                mock(FeedbackForwarder.class), outbox, new LiveClipIndex(p, mapper), p, mapper);
+    }
+
+    // 算法 --session 是课次键,绑定仍按课程查:注册时按课程存的 stu_00 能对上
+    @Test
+    void occurrenceScopedEvent_resolvesLessonBinding_andPersists(@TempDir Path root) {
+        EdgeProperties p = props(root);
+        EdgeEventPublisher pub = mock(EdgeEventPublisher.class);
+        SessionService ss = mock(SessionService.class);
+        when(ss.current()).thenReturn(recordingLesson());
+        CloudOutbox outbox = mock(CloudOutbox.class);
+        IdentityBindingStore bindings = new IdentityBindingStore(p, mapper);
+        bindings.load();
+        bindings.bind(LESSON.toString(), "stu_00", null, new Binding("2021001", STU.toString(), "张三"));
+        bindings.clearSession();                               // 模拟 edge 重启:当堂内存表为空,只剩按课程持久的绑定
+
+        listener(p, pub, ss, bindings, outbox).onEdgeEvent(
+                new EdgeEvent(WsEventType.ACTION_FINALIZED, payload("occ_" + OCC)));
+
+        verify(outbox).submit(eq(CloudOutbox.Kind.ACTION_CLIP), eq(SID), any());
+        verify(pub, never()).publish(eq(WsEventType.ENROLL_NEEDED), any());
+    }
+
+    // 上节课没停掉的进程推来的事件:只上屏,不归属、不落库
+    @Test
+    void eventFromAnotherOccurrence_isShownButNotAttributed(@TempDir Path root) {
+        EdgeProperties p = props(root);
+        EdgeEventPublisher pub = mock(EdgeEventPublisher.class);
+        SessionService ss = mock(SessionService.class);
+        when(ss.current()).thenReturn(recordingLesson());
+        CloudOutbox outbox = mock(CloudOutbox.class);
+        IdentityBindingStore bindings = new IdentityBindingStore(p, mapper);
+        bindings.load();
+        bindings.bind(LESSON.toString(), "stu_00", null, new Binding("2021001", STU.toString(), "张三"));
+        UUID lastWeek = OccurrenceIds.of(LESSON, DAY.minusWeeks(1));
+
+        listener(p, pub, ss, bindings, outbox).onEdgeEvent(
+                new EdgeEvent(WsEventType.ACTION_FINALIZED, payload("occ_" + lastWeek)));
+
+        verify(pub).publish(eq(WsEventType.ACTION_FOCUS), any());
+        verify(pub, never()).publish(eq(WsEventType.ENROLL_NEEDED), any());
+        verify(outbox, never()).submit(any(), any(), any());
+    }
+
+    @Test
+    void scopeOf_coversTypedLegacyAndDevSessions() {
+        SessionResponse cur = recordingLesson();
+        // 课次键:与当前课次一致才算本课
+        assertThat(LiveActionListener.scopeOf("occ_" + OCC, cur))
+                .isEqualTo(new LiveActionListener.Scope(LESSON.toString(), false, "occ_" + OCC));
+        assertThat(LiveActionListener.scopeOf("occ_" + UUID.randomUUID(), cur).foreign()).isTrue();
+        // 把录制键当成会话传给了算法:与当前录制一致时接受,绑定仍按课程
+        assertThat(LiveActionListener.scopeOf("rec_" + SID, cur).bindKey()).isEqualTo(LESSON.toString());
+        assertThat(LiveActionListener.scopeOf("rec_" + UUID.randomUUID(), cur).foreign()).isTrue();
+        // 旧命令行:--session 是课程 id
+        assertThat(LiveActionListener.scopeOf(LESSON.toString(), cur).foreign()).isFalse();
+        assertThat(LiveActionListener.scopeOf(UUID.randomUUID().toString(), cur).foreign()).isTrue();
+        // 回显缺失、开发用会话名:不核对
+        assertThat(LiveActionListener.scopeOf(null, cur).bindKey()).isEqualTo(LESSON.toString());
+        assertThat(LiveActionListener.scopeOf("live", SessionResponse.idle()).bindKey()).isEqualTo("live");
+        // 已选课未开录:课次未定,不核对
+        assertThat(LiveActionListener.scopeOf("occ_" + OCC, SessionResponse.ready(LESSON)).foreign()).isFalse();
     }
 }

@@ -8,8 +8,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
 
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -24,7 +28,13 @@ public class CloudIngestClient {
     private final RestClient restClient;
 
     public CloudIngestClient(EdgeProperties props) {
+        // 超时必须显式设置:默认不限时,云端挂起时会把调用线程(含定时任务线程)一直占住
+        EdgeProperties.Cloud c = props.getCloud();
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(Math.max(1, c.getConnectTimeoutMillis()))).build());
+        factory.setReadTimeout(Duration.ofMillis(Math.max(1, c.getReadTimeoutMillis())));
         this.restClient = RestClient.builder()
+                .requestFactory(factory)
                 .baseUrl(props.getCloud().getBaseUrl())
                 .defaultHeader(SERVICE_TOKEN_HEADER, props.getCloud().getServiceToken())
                 .build();
@@ -83,7 +93,7 @@ public class CloudIngestClient {
                     .retrieve()
                     .toBodilessEntity();
         } catch (RestClientException e) {
-            throw new BusinessException(EdgeErrorCode.CLOUD_UNREACHABLE, "Session 上报失败");
+            throw failure(e, "Session 上报失败");
         }
     }
 
@@ -155,7 +165,7 @@ public class CloudIngestClient {
                     .retrieve()
                     .toBodilessEntity();
         } catch (RestClientException e) {
-            throw new BusinessException(EdgeErrorCode.CLOUD_UNREACHABLE, "即时反馈上报失败");
+            throw failure(e, "即时反馈上报失败");
         }
     }
 
@@ -167,11 +177,22 @@ public class CloudIngestClient {
      * @throws BusinessException CLOUD_UNREACHABLE 网络不可达
      */
     public void pushActionClips(UUID sessionId, List<Map<String, Object>> items) {
+        pushActionClips(sessionId, items, false);
+    }
+
+    /**
+     * 同上;{@code replaceExisting=true} 表示这一批是该录制完整、权威的片段集合(课后批处理结果),
+     * 云端先删除该录制已有的片段(直播期间落的)再写入。
+     */
+    public void pushActionClips(UUID sessionId, List<Map<String, Object>> items, boolean replaceExisting) {
         if (items == null || items.isEmpty()) {
             return;
         }
         Map<String, Object> body = new java.util.LinkedHashMap<>();
         body.put("sessionId", sessionId.toString());
+        if (replaceExisting) {
+            body.put("replaceExisting", true);
+        }
         body.put("items", items);
         try {
             restClient.post()
@@ -180,7 +201,7 @@ public class CloudIngestClient {
                     .retrieve()
                     .toBodilessEntity();
         } catch (RestClientException e) {
-            throw new BusinessException(EdgeErrorCode.CLOUD_UNREACHABLE, "动作片段上报失败");
+            throw failure(e, "动作片段上报失败");
         }
     }
 
@@ -201,5 +222,23 @@ public class CloudIngestClient {
         } catch (RestClientException e) {
             throw new BusinessException(EdgeErrorCode.CLOUD_UNREACHABLE, "gallery 登记失败");
         }
+    }
+
+    /**
+     * 区分"云端拒绝"与"云端不可达"。请求本身有问题(400/404/409/422 等)重发也不会成功,归为 CLOUD_REJECTED;
+     * 网络错误、超时、5xx,以及 401/403/408/429(配置或限流问题,修好后重发可成功)归为 CLOUD_UNREACHABLE。
+     * 待发队列据此决定重试还是放弃。
+     */
+    private static BusinessException failure(RestClientException e, String what) {
+        if (e instanceof RestClientResponseException r) {
+            int status = r.getStatusCode().value();
+            boolean rejected = status >= 400 && status < 500
+                    && status != 401 && status != 403 && status != 408 && status != 429;
+            if (rejected) {
+                return new BusinessException(EdgeErrorCode.CLOUD_REJECTED, what + "(HTTP " + status + ")");
+            }
+            return new BusinessException(EdgeErrorCode.CLOUD_UNREACHABLE, what + "(HTTP " + status + ")");
+        }
+        return new BusinessException(EdgeErrorCode.CLOUD_UNREACHABLE, what);
     }
 }

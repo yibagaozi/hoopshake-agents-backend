@@ -12,6 +12,13 @@ public enum WsEventType {
     ACTION_FOCUS("actionFocus", true, Set.of(WsRole.DISPLAY, WsRole.CONSOLE)),
 
     /**
+     * 动作的出手关键帧(两张图 + 实测标注),由 {@code ActionKeyframesListener} 在收到带 keyframes 的
+     * actionFinalized 时发出。每个动作一条,不可丢:丢了大屏就会把上一个人的图配到这一个人名下。
+     * payload 见 {@code WsEvents.ActionKeyframes}
+     */
+    ACTION_KEYFRAMES("actionKeyframes", false, Set.of(WsRole.DISPLAY, WsRole.CONSOLE)),
+
+    /**
      * 动作评测采样(CV 上行):某学生某相位的 2D 可算量,喂实时规则引擎。
      * 仅入站、不直接扇出 UI(targets 为空 → WsHub 不广播),由 {@code RuleEngineListener} 消费。
      */

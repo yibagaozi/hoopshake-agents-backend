@@ -1,5 +1,9 @@
 package com.cnsportiot.cloud.service.impl;
 
+import com.cnsportiot.cloud.harness.memory.ConversationMemoryService;
+import com.cnsportiot.cloud.harness.memory.MemoryCompactionWorker;
+import com.cnsportiot.cloud.repository.ConversationSummaryRepository;
+import com.cnsportiot.cloud.harness.memory.StudentMemoryService;
 import com.cnsportiot.cloud.config.AgentProperties;
 import com.cnsportiot.cloud.domain.common.BaseEntity;
 import com.cnsportiot.cloud.domain.entity.ChatMessage;
@@ -82,7 +86,10 @@ class ChatServiceIntegrationTest {
 
         chat = new ChatServiceImpl(sessionRepo, messageRepo, gateway, new FakeRagStore(), registry, router, props,
                 new TokenBucketRateLimiter(100, 6000), new LlmStreamBulkhead(100),
-                mock(TokenUsageService.class));
+                mock(TokenUsageService.class),
+                new ConversationMemoryService(messageRepo, mock(ConversationSummaryRepository.class), props,
+                        mock(MemoryCompactionWorker.class)),
+                mock(StudentMemoryService.class));
 
         // 会话归属:属于 STUDENT
         ChatSession session = ChatSession.create(STUDENT, null, "t");

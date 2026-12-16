@@ -141,4 +141,24 @@ public interface InstantFeedbackRepository extends JpaRepository<InstantFeedback
             GROUP BY f.checkpointId
             """)
     List<CheckpointAgg> checkpointAgg(@Param("sid") UUID sid, @Param("sessionId") UUID sessionId);
+
+    // ---- 学情记忆:按(学生, 检查点)看客观测量 ----
+
+    /** 某学生某检查点最近的若干条反馈,判断弱点是否已经稳定纠正 */
+    List<InstantFeedback> findByStudentIdAndCheckpointIdOrderByOccurredAtDesc(UUID studentId, String checkpointId,
+                                                                             Pageable pageable);
+
+    /** 某学生某检查点在窗口内的问题反馈条数 */
+    long countByStudentIdAndCheckpointIdAndSeverityInAndOccurredAtGreaterThanEqual(
+            UUID studentId, String checkpointId, Collection<FeedbackSeverity> severities, OffsetDateTime since);
+
+    /** 上述问题反馈分布在多少次录制里;只在一次课里反复出现的不算稳定弱点 */
+    @Query("""
+            SELECT COUNT(DISTINCT f.sessionId) FROM InstantFeedback f
+            WHERE f.studentId = :sid AND f.checkpointId = :cp
+              AND f.severity IN :severities AND f.occurredAt >= :since
+            """)
+    long countDistinctSessionsWithIssue(@Param("sid") UUID studentId, @Param("cp") String checkpointId,
+                                        @Param("severities") Collection<FeedbackSeverity> severities,
+                                        @Param("since") OffsetDateTime since);
 }

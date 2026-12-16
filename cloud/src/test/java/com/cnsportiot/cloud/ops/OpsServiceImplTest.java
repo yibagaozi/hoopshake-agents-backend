@@ -32,7 +32,8 @@ class OpsServiceImplTest {
                 mock(TrainingSessionRepository.class), mock(ActionClipRepository.class),
                 mock(InstantFeedbackRepository.class), mock(ChatSessionRepository.class),
                 chatMessageRepo, mock(KnowledgeDocumentRepository.class), mock(EdgeDeviceRepository.class),
-                gateway, bulkhead, rateLimiter, new EdgeHealthEvaluator(new OpsProperties()), new OpsProperties());
+                gateway, bulkhead, rateLimiter, new EdgeHealthEvaluator(new OpsProperties()), new OpsProperties(),
+                mock(com.cnsportiot.cloud.ops.service.EdgeTelemetryService.class));
     }
 
     @Test void agentQuality_mapsRowAndRates() {

@@ -1,6 +1,7 @@
 package com.cnsportiot.edge.cloudsync;
 
 import com.cnsportiot.edge.config.EdgeProperties;
+import com.cnsportiot.edge.domain.SessionMeta;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -26,7 +27,6 @@ import java.util.UUID;
 public class SessionCloudPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(SessionCloudPublisher.class);
-    private static final String META_FILE = "meta.json";
     /** 出云结果(相对 session 目录);录像清理在 requirePublished=true 时只清 ok=true 的会话。 */
     static final String PUBLISHED_REL = "cloud/published.json";
 
@@ -58,6 +58,12 @@ public class SessionCloudPublisher {
             handoff = objectMapper.readValue(Files.readString(handoffPath), SessionHandoff.class);
         } catch (Exception e) {
             log.error("交接文件解析失败,放弃出云 session={}: {}", sessionId, e.getMessage());
+            // 也要留下结果:否则自动重试无从计数,会对一个坏文件一直重试下去
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("ok", false);
+            r.put("publishedAt", OffsetDateTime.now().toString());
+            r.put("error", "交接文件解析失败: " + e.getMessage());
+            saveResult(sessionId, dir, r);
             return;
         }
 
@@ -86,8 +92,22 @@ public class SessionCloudPublisher {
         r.put("clipCount", h.clips() == null ? 0 : h.clips().size());
         r.put("galleriesOk", galleries[0]);
         r.put("galleriesFailed", galleries[1]);
+        saveResult(sessionId, dir, r);
+    }
+
+    /** 落盘出云结果,并累计出云次数(自动重试据此设上限) */
+    private void saveResult(UUID sessionId, Path dir, Map<String, Object> r) {
+        Path p = dir.resolve(PUBLISHED_REL);
+        int attempts = 0;
         try {
-            Path p = dir.resolve(PUBLISHED_REL);
+            if (Files.isRegularFile(p)) {
+                attempts = objectMapper.readTree(Files.readString(p)).path("attempts").asInt(1);
+            }
+        } catch (Exception ignored) {
+            // 旧结果损坏:从头计数
+        }
+        r.put("attempts", attempts + 1);
+        try {
             Files.createDirectories(p.getParent());
             Files.writeString(p, objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(r));
         } catch (Exception e) {
@@ -117,9 +137,19 @@ public class SessionCloudPublisher {
         try {
             SessionHandoff.SessionPart sp = h.session();
             Map<String, Object> body = new LinkedHashMap<>();
-            UUID lessonId = sp != null && sp.lessonId() != null ? sp.lessonId() : readLessonId(dir);
+            SessionMeta meta = SessionMeta.read(dir, objectMapper).orElse(null);
+            UUID lessonId = resolveLessonId(sessionId, meta, sp == null ? null : sp.lessonId());
             if (lessonId != null) {
                 body.put("lessonId", lessonId.toString());
+            }
+            if (meta != null && meta.occurrenceId() != null && lessonId != null && lessonId.equals(meta.lessonId())) {
+                body.put("occurrenceId", meta.occurrenceId().toString());
+                if (meta.occurrenceDate() != null) {
+                    body.put("occurrenceDate", meta.occurrenceDate().toString());
+                }
+            }
+            if (meta != null && meta.startedAt() != null) {
+                body.put("recordedAt", meta.startedAt().toString());
             }
             body.put("status", sp != null && sp.status() != null ? sp.status() : "SCORED");
             if (sp != null) {
@@ -187,7 +217,8 @@ public class SessionCloudPublisher {
             items.add(m);
         }
         try {
-            cloud.pushActionClips(sessionId, items);
+            // 批处理结果是这段录制完整、权威的片段集合:替换直播期间先落的片段(序号同样从 0 开始,不替换会被当作重复)
+            cloud.pushActionClips(sessionId, items, props.getPublish().isReplaceLiveClips());
             return true;
         } catch (RuntimeException e) {
             log.warn("动作片段上报失败 session={} clips={}: {}", sessionId, items.size(), e.getMessage());
@@ -252,18 +283,24 @@ public class SessionCloudPublisher {
         return result;
     }
 
-    /** 交接文件没给 lessonId 时,回落读 edge 写的 meta.json。 */
-    private UUID readLessonId(Path dir) {
-        try {
-            Path meta = dir.resolve(META_FILE);
-            if (!Files.exists(meta)) {
-                return null;
-            }
-            Map<?, ?> m = objectMapper.readValue(Files.readString(meta), Map.class);
-            Object lid = m.get("lessonId");
-            return lid == null || String.valueOf(lid).isBlank() ? null : UUID.fromString(String.valueOf(lid));
-        } catch (Exception e) {
-            return null;
+    /**
+     * 录制归属的课程。以边缘端开录时写的 meta.json 为准:它是在选课、开录的那一刻记下的。
+     * 算法交接文件里的 lessonId 只在 meta.json 缺失时采用;两者不一致时记告警。
+     * 交接文件把录制 id 写进 lessonId 是此前出过的问题,单独拦下,不往云端报。
+     */
+    private UUID resolveLessonId(UUID sessionId, SessionMeta meta, UUID handoffLessonId) {
+        UUID fromMeta = meta == null ? null : meta.lessonId();
+        if (handoffLessonId != null && handoffLessonId.equals(sessionId)) {
+            log.warn("交接文件把录制 id 当作了 lessonId,忽略该字段 session={}", sessionId);
+            handoffLessonId = null;
         }
+        if (fromMeta != null) {
+            if (handoffLessonId != null && !handoffLessonId.equals(fromMeta)) {
+                log.warn("交接文件的 lessonId 与录制元数据不一致,以元数据为准 session={} meta={} handoff={}",
+                        sessionId, fromMeta, handoffLessonId);
+            }
+            return fromMeta;
+        }
+        return handoffLessonId;
     }
 }

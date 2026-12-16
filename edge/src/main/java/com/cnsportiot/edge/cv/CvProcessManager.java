@@ -1,5 +1,6 @@
 package com.cnsportiot.edge.cv;
 
+import com.cnsportiot.edge.calibration.CalibrationService;
 import com.cnsportiot.edge.config.EdgeProperties;
 import com.cnsportiot.edge.domain.enums.ProcessState;
 import com.cnsportiot.edge.process.ManagedProcess;
@@ -41,8 +42,12 @@ public class CvProcessManager {
     private final TaskExecutor supervisorExecutor;
     private final TelemetryCollector telemetry;
     private final ProcessOutputTelemetry outputTelemetry;
+    private final CalibrationService calibrationService;
     private ManagedProcess process;
+    /** 当前进程的作用域键:有课次时是 occ_<uuid>,否则是课程 id 或会话名 */
     private volatile String currentSession;
+    private volatile CvLaunch currentLaunch;
+    private volatile boolean legacyWarned;
     private volatile List<String> currentCommand;
     private volatile String currentWorkDir;
     private volatile UUID runId;
@@ -57,11 +62,13 @@ public class CvProcessManager {
     public CvProcessManager(EdgeProperties props,
                             @Qualifier("captureIoExecutor") TaskExecutor captureIoExecutor,
                             TelemetryCollector telemetry,
-                            ProcessOutputTelemetry outputTelemetry) {
+                            ProcessOutputTelemetry outputTelemetry,
+                            CalibrationService calibrationService) {
         this.props = props;
         this.supervisorExecutor = captureIoExecutor;
         this.telemetry = telemetry;
         this.outputTelemetry = outputTelemetry;
+        this.calibrationService = calibrationService;
     }
 
     /** 默认不自启;仅当 cv.enabled 且 cv.auto-start 时才在 Boot 拉起(用默认 session)。 */
@@ -69,16 +76,35 @@ public class CvProcessManager {
     public void autoStart() {
         EdgeProperties.Cv cfg = props.getCv();
         if (cfg.isEnabled() && cfg.isAutoStart()) {
-            start(null);
+            start((String) null);
         }
     }
 
     /** 用默认 session 启动(手动按钮不带参数时)。 */
     public void start() {
-        start(null);
+        start((String) null);
     }
 
-    public synchronized void start(String session) {
+    /**
+     * 操作台手动启动。session 是课程 id 时按"该课程今天的课次"启动,与上课时自动拉起的进程参数一致;
+     * 其他值原样作为会话名。
+     */
+    public void start(String session) {
+        start(CvLaunch.manual(session, props.getLive().zoneId()));
+    }
+
+    /**
+     * 按作用域拉起直播推理。命令行占位符:
+     * <ul>
+     *   <li>{@code {lesson}} 课程 id,人脸库与标定的作用域;</li>
+     *   <li>{@code {occurrence}} 课次键 {@code occ_<uuid>},直播产物的作用域;</li>
+     *   <li>{@code {recording}} 录制键 {@code rec_<uuid>},手动启动时为空;</li>
+     *   <li>{@code {calibDir}} 本课标定产物目录,与标定编排写入的位置一致;</li>
+     *   <li>{@code {session}} 旧占位符,等同 {@code {lesson}}。只用它时每周的直播产物会写进同一目录,启动时告警。</li>
+     * </ul>
+     * 同一组参数已在运行时不重复拉起;参数不同(换了课、换了一天)则重启。
+     */
+    public synchronized void start(CvLaunch launch) {
         EdgeProperties.Cv cfg = props.getCv();
         if (!cfg.isEnabled()) {
             log.info("CV 托管未启用,跳过");
@@ -88,21 +114,27 @@ public class CvProcessManager {
             log.error("CV 命令行未配置(hoopshake.edge.cv.command),无法启动");
             return;
         }
-        String s = (session != null && !session.isBlank()) ? session : cfg.getDefaultSession();
+        CvLaunch l = launch != null ? launch : new CvLaunch(null, null, null, null);
+        String lessonKey = l.lessonKey(cfg.getDefaultSession());
+        String occurrenceKey = l.occurrenceKey(cfg.getDefaultSession());
+        warnIfLegacyTemplate(cfg.getCommand());
+        List<String> cmd = resolveCommand(cfg.getCommand(), Map.of(
+                "{lesson}", nullToEmpty(lessonKey),
+                "{occurrence}", nullToEmpty(occurrenceKey),
+                "{recording}", l.recordingKey(),
+                "{calibDir}", calibDirFor(lessonKey),
+                "{session}", nullToEmpty(lessonKey)));
 
         if (process != null && process.alive()) {
-            if (Objects.equals(currentSession, s)) {
-                return;   // 同 session 已在跑,幂等
+            if (Objects.equals(currentCommand, cmd)) {
+                return;   // 同一组参数已在跑,幂等。中途重开一段录制时,同一节课的推理进程不必重启
             }
-            log.info("CV 切换 session {} → {},重启", currentSession, s);
+            log.info("CV 切换作用域 {} → {},重启", currentSession, occurrenceKey);
             process.stop();
         } else {
             finishAttempt("STOPPED", null, Map.of("reason", "replaced"));
         }
-
-        List<String> cmd = cfg.getCommand().stream()
-                .map(a -> a == null ? null : a.replace("{session}", s == null ? "" : s))
-                .toList();
+        String s = occurrenceKey;
         process = new ManagedProcess(new ProcessSpec(
                 "cv",
                 cmd,
@@ -116,6 +148,7 @@ public class CvProcessManager {
                 new CvProcessListener())
                 .stableUptime(cfg.getStableUptime());
         currentSession = s;
+        currentLaunch = l;
         currentCommand = cmd;
         currentWorkDir = cfg.getWorkDir();
         runId = UUID.randomUUID();
@@ -134,7 +167,48 @@ public class CvProcessManager {
                 .attrs(Map.of("session", s == null ? "" : s))
                 .build());
         supervisorExecutor.execute(process);
-        log.info("CV 进程启动中: {}", String.join(" ", cfg.getCommand()));
+        log.info("CV 进程启动中: {}", String.join(" ", cmd));
+    }
+
+    static List<String> resolveCommand(List<String> template, Map<String, String> vars) {
+        return template.stream()
+                .map(a -> {
+                    if (a == null) {
+                        return null;
+                    }
+                    String out = a;
+                    for (Map.Entry<String, String> e : vars.entrySet()) {
+                        out = out.replace(e.getKey(), e.getValue());
+                    }
+                    return out;
+                })
+                .toList();
+    }
+
+    /** 标定产物目录。会话名不合法(含路径字符等)时给空串,算法按"未标定"处理 */
+    private String calibDirFor(String lessonKey) {
+        if (lessonKey == null || calibrationService == null) {
+            return "";
+        }
+        try {
+            return calibrationService.artifactDirFor(lessonKey);
+        } catch (RuntimeException e) {
+            return "";
+        }
+    }
+
+    private void warnIfLegacyTemplate(List<String> template) {
+        String joined = String.join(" ", template);
+        if (joined.contains("{session}") && !joined.contains("{occurrence}") && !legacyWarned) {
+            legacyWarned = true;
+            log.warn("CV 命令行仍以 {session}(=课程 id)作为算法会话:周期课每周的直播产物会写进同一目录,"
+                    + "算法回显的会话也无法与课次核对。请改为 --session \"{occurrence}\" --gallery-session \"{lesson}\" "
+                    + "--calib-dir \"{calibDir}\",见 application.yaml 中 hoopshake.edge.cv.command 的说明");
+        }
+    }
+
+    private static String nullToEmpty(String s) {
+        return s == null ? "" : s;
     }
 
     @PreDestroy
@@ -146,11 +220,11 @@ public class CvProcessManager {
         }
     }
 
-    /** 以当前 session 重启(操作台“重启算法”)。 */
+    /** 以当前作用域重启(操作台“重启算法”)。 */
     public synchronized void restart() {
-        String s = currentSession;
+        CvLaunch l = currentLaunch;
         stop();
-        start(s);
+        start(l);
     }
 
     public ProcessState state() {

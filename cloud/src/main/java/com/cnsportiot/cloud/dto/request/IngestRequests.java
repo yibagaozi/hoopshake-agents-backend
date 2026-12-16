@@ -9,6 +9,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
@@ -18,7 +19,13 @@ import java.util.UUID;
 public final class IngestRequests {
     private IngestRequests() {}
 
-    /** 10.1 Session 生命周期上报(状态只前进不回退) */
+    /**
+     * 10.1 Session 生命周期上报(状态只前进不回退)。路径里的 id 是录制 id。
+     *
+     * @param occurrenceId   边缘端按课程 id 与上课日期推导出的课次 id,可空。
+     *                       给出时云端会重新推导并比对,不一致直接拒绝
+     * @param occurrenceDate 上课日期(学校所在时区),可空;为空时按 recordedAt 推算
+     */
     public record UpsertSessionRequest(
             UUID lessonId,
             @NotNull SessionStatus status,
@@ -28,7 +35,9 @@ public final class IngestRequests {
             @Size(max = 512) String motionExportUri,
             OffsetDateTime recordedAt,
             OffsetDateTime generatedAt,
-            Map<String, Object> metadata) {}
+            Map<String, Object> metadata,
+            UUID occurrenceId,
+            LocalDate occurrenceDate) {}
 
     /** 10.2 SessionOutput 入库(HTTP 补传通道) */
     public record SessionOutputIngestRequest(
@@ -107,9 +116,19 @@ public final class IngestRequests {
             boolean online) {}
 
     /** 10.2 ActionClip 批量入库(以 sessionId+studentId+clipIndex 幂等) */
+    /**
+     * @param replaceExisting true 表示这一批是该录制完整、权威的片段集合(课后批处理结果):
+     *                        先删除该录制已有的片段(直播期间按单机位结果先落的)及其派生统计,再写入本批。
+     *                        直播与批处理的片段序号都从 0 开始,不替换的话批处理片段会被当作重复丢弃。缺省 false
+     */
     public record ActionClipBatchRequest(
             @NotNull UUID sessionId,
-            @NotEmpty @Valid List<ClipItem> items) {
+            @NotEmpty @Valid List<ClipItem> items,
+            Boolean replaceExisting) {
+
+        public ActionClipBatchRequest(UUID sessionId, List<ClipItem> items) {
+            this(sessionId, items, null);
+        }
 
         /**
          * 身份可用 studentId(UUID)或 studentNo(学号)二选一;服务端优先 studentId,

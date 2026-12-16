@@ -28,4 +28,22 @@ public class AsyncConfig {
         executor.initialize();
         return executor;
     }
+
+    /**
+     * 会话摘要压缩:每次是一次 FAST 档补全,不在请求线程上做。
+     * 队列满时直接丢弃:这一次没压缩,下一轮提问会再触发,不影响正确性
+     */
+    @Bean("memoryCompactionExecutor")
+    public Executor memoryCompactionExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(1);
+        executor.setMaxPoolSize(2);
+        executor.setQueueCapacity(100);
+        executor.setThreadNamePrefix("memory-compaction-");
+        executor.setRejectedExecutionHandler(new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(10);
+        executor.initialize();
+        return executor;
+    }
 }

@@ -57,6 +57,9 @@ public class AgentProperties {
     @NestedConfigurationProperty
     private Quota quota = new Quota();
 
+    @NestedConfigurationProperty
+    private Memory memory = new Memory();
+
     /** 按档位取模型规格。业务/网关用 {@link Tier} 枚举,不直接摸字符串 */
     public ModelSpec specForTier(Tier tier) {
         return switch (tier == null ? Tier.STANDARD : tier) {
@@ -324,5 +327,63 @@ public class AgentProperties {
         private long weeklyTokensAdmin = 0L;
         /** 用量达该比例即在前端提示中置 warning(0~1) */
         private double warnRatio = 0.8;
+    }
+
+    /**
+     * 对话记忆。短期记忆是会话窗口加滚动摘要,三条对话链路共用;
+     * 长期记忆是学生的学情记忆,只在学生对话里注入,教师可经工具查询。
+     *
+     * <pre>
+     * hoopshake:
+     *   agent:
+     *     memory:
+     *       enabled: true
+     *       window-messages: 10
+     *       compact-threshold: 8
+     *       summary-max-chars: 1200
+     *       compaction-input-max-chars: 12000
+     *       long-term:
+     *         enabled: true
+     *         recall-limit: 5
+     *         min-score: 0.1
+     * </pre>
+     */
+    @Getter
+    @Setter
+    public static class Memory {
+        /** 总开关。关闭后退回只取最近若干条消息的做法,不压缩、不注入学情记忆 */
+        private boolean enabled = true;
+        /** 原样带入上下文的最近消息条数(一问一答算两条) */
+        private int windowMessages = 10;
+        /** 滑出窗口且未被摘要覆盖的消息达到这个条数时触发一次压缩 */
+        private int compactThreshold = 8;
+        /** 摘要的长度上限(字符) */
+        private int summaryMaxChars = 1200;
+        /** 单次压缩送入模型的原文上限(字符),超出时截掉最早的部分 */
+        private int compactionInputMaxChars = 12000;
+
+        @NestedConfigurationProperty
+        private LongTerm longTerm = new LongTerm();
+
+        @Getter
+        @Setter
+        public static class LongTerm {
+            /** 长期学情记忆开关 */
+            private boolean enabled = true;
+            /** 每次注入提示词的最多条数 */
+            private int recallLimit = 5;
+            /** 衰减后得分低于该值的记忆不再召回 */
+            private double minScore = 0.1;
+            /** 归纳弱点:回看天数 */
+            private int weaknessWindowDays = 30;
+            /** 归纳弱点:窗口内问题反馈至少条数 */
+            private int weaknessMinFeedback = 3;
+            /** 归纳弱点:问题反馈至少分布在几次录制里 */
+            private int weaknessMinSessions = 2;
+            /** 判定纠正:看最近多少条反馈 */
+            private int resolveSamples = 5;
+            /** 判定纠正:其中正反馈占比至少多少 */
+            private double resolvePositiveRatio = 0.8;
+        }
     }
 }

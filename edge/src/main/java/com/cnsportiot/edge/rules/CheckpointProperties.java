@@ -44,10 +44,10 @@ public class CheckpointProperties {
     /** 全局最小置信;条目可各自覆盖。 */
     private double minConfidence = 0.0;
 
-    /** 上云缓冲条数上限,超出丢最旧(现场断网时保护内存)。 */
+    /** 已不再使用:即时反馈改经待发队列上云(hoopshake.edge.outbox.*)。保留字段只为兼容现场已有的配置文件。 */
     private int maxBufferItems = 500;
 
-    /** 批量上云间隔(ms),对应 flush 定时。 */
+    /** 已不再使用,同上;投递间隔见 hoopshake.edge.outbox.flush-interval。 */
     private long flushIntervalMs = 2_000;
 
     private List<CheckpointRule> checkpoints = new ArrayList<>();

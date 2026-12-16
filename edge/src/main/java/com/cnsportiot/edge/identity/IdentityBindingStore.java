@@ -219,6 +219,28 @@ public class IdentityBindingStore {
         byLocalId.clear();
     }
 
+    /**
+     * 某课程重新注册成功后,清掉它按 stu_XX 存的绑定。
+     *
+     * <p>算法每次注册都从 stu_00 重新编号,旧绑定里的 stu_03 在新人脸库里可能是另一个学生。
+     * 留着旧绑定,下一次上课就会把 A 的动作记到 B 名下,所以宁可清掉让教师重新看脸输学号。
+     * 按 global_id 的跨课次绑定不受影响:global_id 跟着人脸走,不随编号变化。
+     *
+     * @return 清掉的绑定条数
+     */
+    public synchronized int clearLessonBindings(String session) {
+        byLocalId.clear();
+        if (session == null) {
+            return 0;
+        }
+        ConcurrentMap<String, Binding> removed = bySession.remove(session);
+        if (removed == null) {
+            return 0;
+        }
+        persist();
+        return removed.size();
+    }
+
     private synchronized void persist() {
         Path f = bindingFile();
         try {

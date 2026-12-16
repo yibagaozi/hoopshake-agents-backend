@@ -14,12 +14,22 @@ public final class OpsDtos {
 
     // 4.1 首屏总览
 
+    /**
+     * @param telemetry 近 24 小时的场边遥测简报;查询失败时为 null,其余部分照常返回
+     */
     public record OverviewResponse(
             OffsetDateTime generatedAt,
             BusinessResponse business,
             AgentQualityResponse agent,
             SystemHealthResponse system,
-            EdgeSummary edge) {}
+            EdgeSummary edge,
+            EdgeTelemetryResponses.EdgeTelemetryBrief telemetry) {
+
+        public OverviewResponse(OffsetDateTime generatedAt, BusinessResponse business,
+                                AgentQualityResponse agent, SystemHealthResponse system, EdgeSummary edge) {
+            this(generatedAt, business, agent, system, edge, null);
+        }
+    }
 
     // 4.2 业务量
 

@@ -1,5 +1,8 @@
 package com.cnsportiot.cloud.ops;
 
+import com.cnsportiot.cloud.harness.memory.ConversationMemoryService;
+import com.cnsportiot.cloud.harness.memory.MemoryCompactionWorker;
+import com.cnsportiot.cloud.repository.ConversationSummaryRepository;
 import com.cnsportiot.cloud.config.AgentProperties;
 import com.cnsportiot.cloud.harness.llm.LlmGateway;
 import com.cnsportiot.cloud.harness.ratelimit.LlmStreamBulkhead;
@@ -55,7 +58,9 @@ class OpsChatServiceImplTest {
         props = new AgentProperties();
         service = new OpsChatServiceImpl(sessionRepo, messageRepo, llmGateway,
                 new ToolRegistry(new ArrayList<>()), props, rateLimiter, bulkhead,
-                mock(TokenUsageService.class));
+                mock(TokenUsageService.class),
+                new ConversationMemoryService(messageRepo, mock(ConversationSummaryRepository.class), props,
+                        mock(MemoryCompactionWorker.class)));
     }
 
     private OpsChatSession owned() {
