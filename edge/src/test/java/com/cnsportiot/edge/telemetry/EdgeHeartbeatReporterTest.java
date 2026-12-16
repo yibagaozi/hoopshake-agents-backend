@@ -132,6 +132,22 @@ class EdgeHeartbeatReporterTest {
     }
 
     @Test
+    void report_marksSimulatedCaptureSource() {
+        StateResponse sim = new StateResponse("edge-07", null, null, List.of(),
+                new CaptureState(ProcessState.RUNNING, false, Map.of(),
+                        new com.cnsportiot.edge.dto.ConsoleDtos.SimulationState(
+                                Map.of("cam_01", "v3/1-1.mkv"), 0, false, true, java.time.OffsetDateTime.now())),
+                new DiskState(900L, 1000L, 99));
+        reporter(sim, ProcessState.RUNNING).report();
+        assertThat(bodies.get(0)).contains("\"captureSource\":\"FILE\"")
+                .contains("\"simulatedFiles\":{\"cam_01\":\"v3/1-1.mkv\"}")
+                .contains("采集来源为本地视频(模拟)");
+
+        reporter(recordingState(400L), ProcessState.RUNNING).report();
+        assertThat(bodies.get(1)).contains("\"captureSource\":\"DEVICE\"");
+    }
+
+    @Test
     void report_survivesCloudErrors_andStateFailures() {
         status.set(503);
         CaptureService broken = mock(CaptureService.class);
