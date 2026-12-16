@@ -5,6 +5,7 @@ import com.cnsportiot.edge.capture.CaptureManager;
 import com.cnsportiot.edge.capture.FfmpegCommandBuilder;
 import com.cnsportiot.edge.capture.MediaMtxManager;
 import com.cnsportiot.edge.capture.RecordingManager;
+import com.cnsportiot.edge.capture.source.CaptureSourceRegistry;
 import com.cnsportiot.edge.camera.CameraRegistry;
 import com.cnsportiot.edge.config.EdgeProperties;
 import com.cnsportiot.edge.domain.CameraDescriptor;
@@ -12,6 +13,7 @@ import com.cnsportiot.edge.domain.CameraStatus;
 import com.cnsportiot.edge.dto.ConsoleDtos.CameraState;
 import com.cnsportiot.edge.dto.ConsoleDtos.CaptureState;
 import com.cnsportiot.edge.dto.ConsoleDtos.DiskState;
+import com.cnsportiot.edge.dto.ConsoleDtos.SimulationState;
 import com.cnsportiot.edge.domain.enums.ProcessState;
 import com.cnsportiot.edge.dto.ConsoleDtos.StateResponse;
 import com.cnsportiot.edge.service.CaptureService;
@@ -42,6 +44,7 @@ public class CaptureServiceImpl implements CaptureService {
     private final FfmpegCommandBuilder commandBuilder;
     private final SessionService sessionService;
     private final LessonContextService lessonContextService;
+    private final CaptureSourceRegistry sources;
 
     public CaptureServiceImpl(EdgeProperties props,
                               CameraRegistry registry,
@@ -50,7 +53,8 @@ public class CaptureServiceImpl implements CaptureService {
                               MediaMtxManager mediaMtx,
                               FfmpegCommandBuilder commandBuilder,
                               SessionService sessionService,
-                              LessonContextService lessonContextService) {
+                              LessonContextService lessonContextService,
+                              CaptureSourceRegistry sources) {
         this.props = props;
         this.registry = registry;
         this.captureManager = captureManager;
@@ -59,6 +63,7 @@ public class CaptureServiceImpl implements CaptureService {
         this.commandBuilder = commandBuilder;
         this.sessionService = sessionService;
         this.lessonContextService = lessonContextService;
+        this.sources = sources;
     }
 
     /** 应用就绪后自动拉起:先 mediamtx,就绪后再推流,顺序不能反 */
@@ -102,7 +107,9 @@ public class CaptureServiceImpl implements CaptureService {
                 lessonContextService.current(),
                 sessionService.current(),
                 cameras,
-                new CaptureState(mediaMtx.state(), recordingManager.recording(), processes),
+                new CaptureState(mediaMtx.state(), recordingManager.recording(), processes,
+                        sources.current().map(sim -> new SimulationState(new java.util.TreeMap<>(sim.relativeName()),
+                                sim.startSeconds(), sim.transcode(), sim.loop(), sim.since())).orElse(null)),
                 diskState());
     }
 

@@ -38,10 +38,27 @@ public final class ConsoleDtos {
             String rtspUrl) {
     }
 
+    /**
+     * @param simulation 本地视频模拟时的来源;使用摄像头时为 null。前端据此显示"当前播放本地视频"的醒目提示
+     */
     public record CaptureState(
             ProcessState mediamtx,
             boolean recording,
-            Map<String, ProcessState> processes) {
+            Map<String, ProcessState> processes,
+            SimulationState simulation) {
+
+        public CaptureState(ProcessState mediamtx, boolean recording, Map<String, ProcessState> processes) {
+            this(mediamtx, recording, processes, null);
+        }
+    }
+
+    /** 本地视频模拟:机位 → 视频(相对视频目录),以及开始时间 */
+    public record SimulationState(
+            Map<String, String> files,
+            double startSeconds,
+            boolean transcode,
+            boolean loop,
+            java.time.OffsetDateTime since) {
     }
 
     public record DiskState(

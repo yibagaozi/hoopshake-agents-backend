@@ -149,6 +149,12 @@ public class EdgeHeartbeatReporter {
             if (state.capture() != null) {
                 metrics.put("mediamtx", str(state.capture().mediamtx()));
                 metrics.put("captureRecording", state.capture().recording());
+                metrics.put("captureSource", state.capture().simulation() == null ? "DEVICE" : "FILE");
+                if (state.capture().simulation() != null) {
+                    metrics.put("simulatedFiles", state.capture().simulation().files());
+                    // 运维台据此区分"在播放本地视频"与真实上课,不把测试数据当成现场问题
+                    problems.add("采集来源为本地视频(模拟)");
+                }
             }
             if (state.disk() != null) {
                 long free = state.disk().freeBytes();

@@ -35,6 +35,8 @@ public enum EdgeErrorCode implements ErrorCodeSpec {
     ENROLL_UNAVAILABLE(50332, HttpStatus.SERVICE_UNAVAILABLE, "人脸采集编排不可用"),
     /** 标定编排未启用或命令未配置 */
     CALIBRATION_UNAVAILABLE(50333, HttpStatus.SERVICE_UNAVAILABLE, "球场标定编排不可用"),
+    /** 本地视频模拟采集已在配置中关闭(hoopshake.edge.simulation.enabled=false) */
+    SIMULATION_UNAVAILABLE(50334, HttpStatus.SERVICE_UNAVAILABLE, "本地视频模拟未开启"),
     /** ffmpeg 家族:进程本身不可用 */
     FFMPEG_UNAVAILABLE(50340, HttpStatus.SERVICE_UNAVAILABLE, "ffmpeg 不可用或录制进程启动失败"),
     /** ffmpeg 家族:采集进程在跑但该路帧号停滞 */

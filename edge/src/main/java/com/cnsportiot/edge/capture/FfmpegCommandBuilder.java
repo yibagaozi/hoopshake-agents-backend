@@ -1,5 +1,13 @@
 package com.cnsportiot.edge.capture;
 
+import com.cnsportiot.edge.capture.source.CaptureSimulationProperties;
+import com.cnsportiot.edge.capture.source.CaptureSourceRegistry;
+import org.springframework.beans.factory.annotation.Autowired;
+
+import java.nio.file.Path;
+import java.util.Locale;
+import java.util.Optional;
+
 import com.cnsportiot.edge.config.EdgeProperties;
 import com.cnsportiot.edge.domain.CameraDescriptor;
 import org.springframework.stereotype.Component;
@@ -12,13 +20,28 @@ import java.util.List;
 public class FfmpegCommandBuilder {
 
     private final EdgeProperties props;
+    private final CaptureSourceRegistry sources;
+    private final CaptureSimulationProperties simulation;
 
     public FfmpegCommandBuilder(EdgeProperties props) {
-        this.props = props;
+        this(props, new CaptureSourceRegistry(), new CaptureSimulationProperties());
     }
 
-    /** 采集进程:设备 → 编码 → 推流,附带黑屏检测分支 */
+    @Autowired
+    public FfmpegCommandBuilder(EdgeProperties props, CaptureSourceRegistry sources,
+                                CaptureSimulationProperties simulation) {
+        this.props = props;
+        this.sources = sources;
+        this.simulation = simulation;
+    }
+
+    /** 采集进程:设备 → 编码 → 推流,附带黑屏检测分支;机位被分配了本地视频时改为从文件推流 */
     public List<String> capture(CameraDescriptor cam) {
+        Optional<CaptureSourceRegistry.Simulation> sim = sources.current();
+        Optional<Path> file = sources.fileFor(cam.camId());
+        if (sim.isPresent() && file.isPresent()) {
+            return captureFromFile(cam, file.get(), sim.get());
+        }
         EdgeProperties.Encode enc = props.getEncode();
         List<String> cmd = new ArrayList<>();
 
@@ -64,6 +87,60 @@ public class FfmpegCommandBuilder {
         cmd.add("pipe:1");
         cmd.add("-nostats");
 
+        return cmd;
+    }
+
+    /**
+     * 模拟采集:本地视频 → 推流。
+     *
+     * <ul>
+     *   <li>{@code -re} 按原始帧率读取,下游看到的节奏与摄像头一致;</li>
+     *   <li>{@code -stream_loop -1} 播完从头循环,ffmpeg 会顺延时间戳,录像与推理不会看到时间倒退;</li>
+     *   <li>默认直接转封装,不占编码资源;配置或请求要求时按 transcode-args 重新编码;</li>
+     *   <li>不挂黑屏检测分支:视频文件不存在"连着但黑屏"的问题,省一路解码。</li>
+     * </ul>
+     */
+    public List<String> captureFromFile(CameraDescriptor cam, Path file, CaptureSourceRegistry.Simulation sim) {
+        List<String> cmd = new ArrayList<>();
+        cmd.add(props.getFfmpegPath());
+        cmd.add("-hide_banner");
+        cmd.add("-loglevel");
+        cmd.add("info");
+
+        cmd.add("-re");
+        if (sim.loop()) {
+            cmd.add("-stream_loop");
+            cmd.add("-1");
+        }
+        if (sim.startSeconds() > 0) {
+            cmd.add("-ss");
+            cmd.add(String.format(Locale.ROOT, "%.3f", sim.startSeconds()));
+        }
+        cmd.add("-fflags");
+        cmd.add("+genpts");
+        cmd.add("-i");
+        cmd.add(file.toString());
+
+        cmd.add("-map");
+        cmd.add("0:v:0");
+        cmd.add("-an");
+        if (sim.transcode()) {
+            cmd.addAll(simulation.getTranscodeArgs());
+            cmd.add("-g");
+            cmd.add(String.valueOf(props.getEncode().getGop()));
+        } else {
+            cmd.add("-c:v");
+            cmd.add("copy");
+        }
+        cmd.add("-f");
+        cmd.add("rtsp");
+        cmd.add("-rtsp_transport");
+        cmd.add("tcp");
+        cmd.add(rtspUrl(cam.camId()));
+
+        cmd.add("-progress");
+        cmd.add("pipe:1");
+        cmd.add("-nostats");
         return cmd;
     }
 
