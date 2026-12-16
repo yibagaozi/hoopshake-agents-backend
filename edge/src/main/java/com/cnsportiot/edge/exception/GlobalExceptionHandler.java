@@ -12,10 +12,13 @@ import org.springframework.core.MethodParameter;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.BindException;
 import org.springframework.validation.BindingResult;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.servlet.NoHandlerFoundException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -59,6 +62,25 @@ public class GlobalExceptionHandler {
                                 err.getDefaultMessage())))
                 .toList();
         return build(ErrorCode.PARAM_INVALID, null, fieldErrors);
+    }
+
+    /**
+     * 未匹配到接口。原先落到兜底处理,返回 500 并记一条"未捕获异常"的 ERROR 日志,
+     * 场边程序版本比前端旧、接口还不存在时,看起来像程序出错。与云端一致返回 404,并在消息里带上路径。
+     */
+    @ExceptionHandler({NoHandlerFoundException.class, NoResourceFoundException.class})
+    public ResponseEntity<ApiResponse<ErrorInfo>> handleNotFound(Exception ex) {
+        String path = ex instanceof NoResourceFoundException nr ? "/" + nr.getResourcePath()
+                : ex instanceof NoHandlerFoundException nh ? nh.getRequestURL() : null;
+        log.warn("请求的接口不存在: {}", path);
+        return build(ErrorCode.NOT_FOUND, path == null ? "接口不存在" : "接口不存在: " + path, null);
+    }
+
+    /** 请求方法不对,与云端一致复用 NOT_FOUND */
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ApiResponse<ErrorInfo>> handleMethodNotSupported(HttpRequestMethodNotSupportedException ex) {
+        log.warn("请求方法不支持: {}", ex.getMessage());
+        return build(ErrorCode.NOT_FOUND, "请求方法不支持: " + ex.getMethod(), null);
     }
 
     /** 兜底 */
