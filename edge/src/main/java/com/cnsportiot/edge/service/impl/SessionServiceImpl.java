@@ -8,7 +8,7 @@ import com.cnsportiot.edge.service.LessonContextService;
 import com.cnsportiot.edge.camera.CameraRegistry;
 import com.cnsportiot.edge.capture.CaptureManager;
 import com.cnsportiot.edge.capture.RecordingManager;
-import com.cnsportiot.edge.cloudsync.CloudIngestClient;
+import com.cnsportiot.edge.cloudsync.CloudOutbox;
 import com.cnsportiot.edge.cloudsync.SessionBatchOrchestrator;
 import com.cnsportiot.edge.calibration.CalibrationService;
 import com.cnsportiot.edge.cv.CvLaunch;
@@ -30,8 +30,6 @@ import com.cnsportiot.edge.storage.DiskSpace;
 import tools.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.core.task.TaskExecutor;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
@@ -62,8 +60,7 @@ public class SessionServiceImpl implements SessionService {
     private final SessionBatchOrchestrator batchOrchestrator;
     private final CvProcessManager cvProcessManager;
     private final CalibrationService calibrationService;
-    private final CloudIngestClient cloud;
-    private final TaskExecutor cloudIoExecutor;
+    private final CloudOutbox outbox;
 
     private final AtomicReference<RecordingSession> current = new AtomicReference<>();
 
@@ -76,8 +73,7 @@ public class SessionServiceImpl implements SessionService {
                               SessionBatchOrchestrator batchOrchestrator,
                               CvProcessManager cvProcessManager,
                               CalibrationService calibrationService,
-                              CloudIngestClient cloud,
-                              @Qualifier("cloudIoExecutor") TaskExecutor cloudIoExecutor) {
+                              CloudOutbox outbox) {
         this.props = props;
         this.registry = registry;
         this.captureManager = captureManager;
@@ -87,8 +83,7 @@ public class SessionServiceImpl implements SessionService {
         this.batchOrchestrator = batchOrchestrator;
         this.cvProcessManager = cvProcessManager;
         this.calibrationService = calibrationService;
-        this.cloud = cloud;
-        this.cloudIoExecutor = cloudIoExecutor;
+        this.outbox = outbox;
     }
 
     @Override
@@ -286,9 +281,9 @@ public class SessionServiceImpl implements SessionService {
     }
 
     /**
-     * 开录与下课时把录制登记到云端,带上课程与课次。尽力而为:断网只记日志,
-     * 课后出云(SessionCloudPublisher)会再报一次,云端按状态只进不退合并。
-     * 开录即登记,教师端的课堂实况才能在上课期间看到这段录制。
+     * 开录与下课时把录制登记到云端,带上课程与课次。经待发队列投递:断网时保留在磁盘上重试,
+     * 云端按状态只进不退合并,重复或乱序送达都安全。
+     * 开录即登记,教师端的课堂实况才能在上课期间看到这段录制,直播片段也才有录制记录可挂。
      */
     private void reportToCloud(RecordingSession s, String status) {
         Map<String, Object> body = new LinkedHashMap<>();
@@ -301,16 +296,10 @@ public class SessionServiceImpl implements SessionService {
         body.put("dataDir", s.dataDir());
         body.put("recordedAt", s.startedAt().toString());
         try {
-            cloudIoExecutor.execute(() -> {
-                try {
-                    cloud.reportSession(s.sessionId(), body);
-                } catch (RuntimeException e) {
-                    log.warn("录制状态登记云端失败,课后出云时会重报 sessionId={} status={}: {}",
-                            s.sessionId(), status, e.getMessage());
-                }
-            });
+            outbox.submit(CloudOutbox.Kind.SESSION, s.sessionId(), body);
         } catch (RuntimeException e) {
-            log.warn("录制状态登记任务提交失败 sessionId={} status={}: {}", s.sessionId(), status, e.getMessage());
+            // 登记失败不能挡住开录与下课
+            log.warn("录制状态登记入队失败 sessionId={} status={}: {}", s.sessionId(), status, e.toString());
         }
     }
 

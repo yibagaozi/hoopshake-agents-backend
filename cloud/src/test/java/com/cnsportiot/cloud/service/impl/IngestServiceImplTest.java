@@ -559,6 +559,37 @@ class IngestServiceImplTest {
         return new UpsertSessionRequest(LESSON, status, null, null, null, null, null, null, null, null, null);
     }
 
+    @Test void ingestActionClips_replaceExisting_dropsLiveClipsAndAggregates_thenInserts() {
+        when(clipRepo.deleteBySessionId(SESSION)).thenReturn(4);
+        when(clipRepo.save(any())).thenAnswer(i -> i.getArgument(0));
+
+        BatchAckResponse ack = ingest.ingestActionClips(new ActionClipBatchRequest(SESSION,
+                List.of(clip(STU_A, 0), clip(STU_A, 1)), true));
+
+        assertThat(ack.accepted()).isEqualTo(2);
+        // 只删一次,且在写入之前
+        org.mockito.InOrder order = inOrder(clipRepo, aggRepo);
+        order.verify(clipRepo).deleteBySessionId(SESSION);
+        order.verify(aggRepo).deleteBySessionId(SESSION);
+        order.verify(clipRepo, times(2)).save(any());
+    }
+
+    @Test void ingestActionClips_replaceExisting_keepsOldData_whenNothingInBatchIsAttributable() {
+        // 一批全是无法归属的片段:不能把直播期间落的数据清空却什么也没写进去
+        BatchAckResponse ack = ingest.ingestActionClips(new ActionClipBatchRequest(SESSION,
+                List.of(clip(null, 0)), true));
+
+        assertThat(ack.rejected()).hasSize(1);
+        verify(clipRepo, never()).deleteBySessionId(any());
+        verify(aggRepo, never()).deleteBySessionId(any());
+    }
+
+    @Test void ingestActionClips_withoutReplace_neverDeletes() {
+        when(clipRepo.save(any())).thenAnswer(i -> i.getArgument(0));
+        ingest.ingestActionClips(new ActionClipBatchRequest(SESSION, List.of(clip(STU_A, 0))));
+        verify(clipRepo, never()).deleteBySessionId(any());
+    }
+
     private ActionClipBatchRequest.ClipItem clip(UUID studentId, int idx) {
         return new ActionClipBatchRequest.ClipItem(
                 studentId, idx, "layup", BigDecimal.ZERO, BigDecimal.TEN,

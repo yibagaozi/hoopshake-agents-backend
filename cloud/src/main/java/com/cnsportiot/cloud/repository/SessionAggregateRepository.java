@@ -2,6 +2,7 @@ package com.cnsportiot.cloud.repository;
 
 import com.cnsportiot.cloud.domain.entity.SessionAggregate;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -29,4 +30,9 @@ public interface SessionAggregateRepository extends JpaRepository<SessionAggrega
     @Query("SELECT sa, s.generatedAt FROM SessionAggregate sa JOIN TrainingSession s ON s.id = sa.sessionId "
             + "WHERE sa.studentId IN :ids ORDER BY s.generatedAt ASC")
     List<Object[]> findWithTimeByStudentIn(@Param("ids") Collection<UUID> ids);
+
+    /** 删除某段录制的全部派生统计:片段被整体替换后按新片段重算 */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("DELETE FROM SessionAggregate a WHERE a.sessionId = :sessionId")
+    int deleteBySessionId(@Param("sessionId") UUID sessionId);
 }

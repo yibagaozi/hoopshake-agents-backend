@@ -16,9 +16,7 @@ import com.cnsportiot.edge.rules.RuleHit;
 import com.cnsportiot.edge.service.SessionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.event.EventListener;
-import org.springframework.core.task.TaskExecutor;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -32,7 +30,6 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 算法 v2.2.0 直播动作事件接线:订阅 {@link WsEventType#ACTION_FINALIZED}
@@ -56,14 +53,13 @@ public class LiveActionListener {
     private final RealtimeRuleEngine engine;
     private final CheckpointProperties ruleProps;
     private final FeedbackForwarder forwarder;
-    private final CloudIngestClient cloud;
-    private final TaskExecutor cloudIoExecutor;
+    private final CloudOutbox outbox;
+    private final LiveClipIndex clipIndexes;
     private final EdgeProperties props;
     private final ObjectMapper objectMapper;
 
     private static final long ENROLL_PROMPT_COOLDOWN_MS = 15_000;
 
-    private final ConcurrentMap<String, AtomicInteger> clipCounters = new ConcurrentHashMap<>();
     /** 待绑定提示去抖:同一身份 15s 内只提醒一次,避免每投一次刷一条。 */
     private final ConcurrentMap<String, Long> lastEnrollPrompt = new ConcurrentHashMap<>();
     /** 已告警过的外来会话,每个只告警一次 */
@@ -72,8 +68,7 @@ public class LiveActionListener {
     public LiveActionListener(EdgeEventPublisher publisher, IdentityBindingStore bindings,
                               SessionService sessionService, RealtimeRuleEngine engine,
                               CheckpointProperties ruleProps, FeedbackForwarder forwarder,
-                              CloudIngestClient cloud,
-                              @Qualifier("cloudIoExecutor") TaskExecutor cloudIoExecutor,
+                              CloudOutbox outbox, LiveClipIndex clipIndexes,
                               EdgeProperties props, ObjectMapper objectMapper) {
         this.publisher = publisher;
         this.bindings = bindings;
@@ -81,8 +76,8 @@ public class LiveActionListener {
         this.engine = engine;
         this.ruleProps = ruleProps;
         this.forwarder = forwarder;
-        this.cloud = cloud;
-        this.cloudIoExecutor = cloudIoExecutor;
+        this.outbox = outbox;
+        this.clipIndexes = clipIndexes;
         this.props = props;
         this.objectMapper = objectMapper;
     }
@@ -147,17 +142,13 @@ public class LiveActionListener {
             log.debug("直播动作只上屏不落库 action_id={} session={} 身份={}", actionId, sessionId, hasIdentity);
             return;
         }
-        String idKey = studentId != null ? studentId.toString() : (studentNo != null ? studentNo : a.studentLocalId());
-        int clipIndex = nextClipIndex(sessionId, idKey);
+        // 计数键优先用学号:绑定一定有学号,学生 id 可能在名单同步后才补上,中途换键会让序号从 0 重来
+        String idKey = studentNo != null ? studentNo : (studentId != null ? studentId.toString() : a.studentLocalId());
+        int clipIndex = clipIndexes.next(sessionId, idKey);
         Map<String, Object> clip = toClip(a, studentId, studentNo, clipIndex);
-        cloudIoExecutor.execute(() -> {
-            try {
-                cloud.pushActionClips(sessionId, List.of(clip));
-            } catch (RuntimeException e) {
-                log.warn("直播动作落库失败 action_id={} session={} id={} clip={}: {}",
-                        actionId, sessionId, idKey, clipIndex, e.getMessage());
-            }
-        });
+        // 先落盘再投递:断网、云端不可用或场边程序重启都不丢,见 CloudOutbox
+        outbox.submit(CloudOutbox.Kind.ACTION_CLIP, sessionId, clip);
+        log.debug("直播动作已入待发队列 action_id={} session={} id={} clip={}", actionId, sessionId, idKey, clipIndex);
     }
 
     /** 每相位取落在相位内、最靠中点的一帧 angles,折成 measured 喂规则引擎。 */
@@ -465,10 +456,6 @@ public class LiveActionListener {
             log.warn("算法事件的会话 {} 不属于当前课次 {},只上屏,不归属身份、不落库。"
                     + "多半是上节课的推理进程没有停掉,或 CV 命令行的 --session 参数不对", echoed, expected);
         }
-    }
-
-    private int nextClipIndex(UUID sessionId, String idKey) {
-        return clipCounters.computeIfAbsent(sessionId + "|" + idKey, k -> new AtomicInteger(0)).getAndIncrement();
     }
 
     private static UUID parseUuid(String s) {

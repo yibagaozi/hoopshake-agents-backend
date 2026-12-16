@@ -58,6 +58,12 @@ public class SessionCloudPublisher {
             handoff = objectMapper.readValue(Files.readString(handoffPath), SessionHandoff.class);
         } catch (Exception e) {
             log.error("交接文件解析失败,放弃出云 session={}: {}", sessionId, e.getMessage());
+            // 也要留下结果:否则自动重试无从计数,会对一个坏文件一直重试下去
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("ok", false);
+            r.put("publishedAt", OffsetDateTime.now().toString());
+            r.put("error", "交接文件解析失败: " + e.getMessage());
+            saveResult(sessionId, dir, r);
             return;
         }
 
@@ -86,8 +92,22 @@ public class SessionCloudPublisher {
         r.put("clipCount", h.clips() == null ? 0 : h.clips().size());
         r.put("galleriesOk", galleries[0]);
         r.put("galleriesFailed", galleries[1]);
+        saveResult(sessionId, dir, r);
+    }
+
+    /** 落盘出云结果,并累计出云次数(自动重试据此设上限) */
+    private void saveResult(UUID sessionId, Path dir, Map<String, Object> r) {
+        Path p = dir.resolve(PUBLISHED_REL);
+        int attempts = 0;
         try {
-            Path p = dir.resolve(PUBLISHED_REL);
+            if (Files.isRegularFile(p)) {
+                attempts = objectMapper.readTree(Files.readString(p)).path("attempts").asInt(1);
+            }
+        } catch (Exception ignored) {
+            // 旧结果损坏:从头计数
+        }
+        r.put("attempts", attempts + 1);
+        try {
             Files.createDirectories(p.getParent());
             Files.writeString(p, objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(r));
         } catch (Exception e) {
@@ -197,7 +217,8 @@ public class SessionCloudPublisher {
             items.add(m);
         }
         try {
-            cloud.pushActionClips(sessionId, items);
+            // 批处理结果是这段录制完整、权威的片段集合:替换直播期间先落的片段(序号同样从 0 开始,不替换会被当作重复)
+            cloud.pushActionClips(sessionId, items, props.getPublish().isReplaceLiveClips());
             return true;
         } catch (RuntimeException e) {
             log.warn("动作片段上报失败 session={} clips={}: {}", sessionId, items.size(), e.getMessage());

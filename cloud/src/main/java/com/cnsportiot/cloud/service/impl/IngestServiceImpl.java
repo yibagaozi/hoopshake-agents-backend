@@ -156,6 +156,8 @@ public class IngestServiceImpl implements IngestService {
         Map<String, UUID> idCache = new java.util.HashMap<>();
         // 本批触及的 (student, action) 组,供派生复用(含重复项:其组在库里已有数据也要重算)
         Set<AggKey> touched = new LinkedHashSet<>();
+        boolean replace = Boolean.TRUE.equals(request.replaceExisting());
+        boolean replaced = false;
 
         for (var item : request.items()) {
             UUID studentId = resolveStudentId(item.studentId(), item.studentNo(), idCache);
@@ -164,6 +166,14 @@ public class IngestServiceImpl implements IngestService {
                         idLabel(item.studentNo()) + "#" + item.clipIndex(),
                         "无法解析学生身份(studentId/studentNo 均缺失或学号不存在)"));
                 continue;
+            }
+            // 整体替换:等到本批确实有一条能入库的片段才删旧数据,
+            // 避免一批全是无法归属的片段时把直播期间落的数据清空却什么也没写进去
+            if (replace && !replaced) {
+                int removed = actionClipRepository.deleteBySessionId(request.sessionId());
+                sessionAggregateRepository.deleteBySessionId(request.sessionId());
+                replaced = true;
+                log.info("课后批处理片段替换该录制已有片段 sessionId={} 删除 {} 条", request.sessionId(), removed);
             }
             touched.add(new AggKey(studentId, item.actionType()));
 

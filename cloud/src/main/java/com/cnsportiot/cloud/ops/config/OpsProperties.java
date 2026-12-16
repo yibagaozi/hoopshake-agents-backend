@@ -34,6 +34,9 @@ public class OpsProperties {
     @NestedConfigurationProperty
     private Grafana grafana = new Grafana();
 
+    @NestedConfigurationProperty
+    private Telemetry telemetry = new Telemetry();
+
     @Getter
     @Setter
     public static class Edge {
@@ -73,5 +76,37 @@ public class OpsProperties {
         private String dashboardUrl;
         /** iframe 默认高度(px),纯展示用,前端可忽略 */
         private int embedHeight = 600;
+    }
+
+    /**
+     * 场边遥测的保留期。遥测只增不减:算法每 10 秒上报一批指标,一节课下来一台场边主机就是上万行,
+     * 不清理的话 edge_telemetry_metric 与 edge_telemetry_log 会无限增长。
+     *
+     * <pre>
+     * hoopshake:
+     *   ops:
+     *     telemetry:
+     *       retention-enabled: true
+     *       log-retention-days: 30
+     *       metric-retention-days: 30
+     *       run-retention-days: 180
+     *       cleanup-cron: "0 30 3 * * *"
+     * </pre>
+     */
+    @Getter
+    @Setter
+    public static class Telemetry {
+        /** 总开关。关闭后不删除任何遥测数据 */
+        private boolean retentionEnabled = true;
+        /** 日志保留天数(按发生时间);0 或负数 = 该表不清理 */
+        private int logRetentionDays = 30;
+        /** 指标保留天数;0 或负数 = 不清理 */
+        private int metricRetentionDays = 30;
+        /** 进程运行记录保留天数(按启动时间);0 或负数 = 不清理 */
+        private int runRetentionDays = 180;
+        /** 每批删除的行数。分批删除,避免一条语句长时间持锁 */
+        private int deleteBatchSize = 5000;
+        /** 单次清理每张表最多删多少批,超出的留到下一次 */
+        private int maxBatchesPerRun = 400;
     }
 }

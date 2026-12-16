@@ -129,28 +129,45 @@ hoopshake:
     publish:
       enabled: true
       handoff-rel-path: cloud/ingest.json
+      # 批处理片段出云时替换该录制在直播期间先落的片段(两者序号都从 0 开始,不替换会被云端当作重复丢弃)
+      replace-live-clips: true
+      # 有交接文件但出云未全部成功的录制,定时重新出云;0 = 不自动重试
+      retry-interval: 5m
+      retry-max-attempts: 12
+      retry-max-age: 7d
+
+    # 课堂事件待发队列:录制登记、直播动作片段、即时反馈先写到 {data-root}/outbox 再投递云端。
+    # 断网或云端不可用时保留在磁盘上重试,场边程序重启后继续投递;现状见 GET /local/outbox。
+    outbox:
+      enabled: ${EDGE_OUTBOX_ENABLED:true}   # 关闭即退回"直接发送、失败即丢"
+      flush-interval: 1s
+      batch-size: 100
+      max-age: 7d
+      max-items: 50000
+      max-backoff: 60s
 
     # 下课 → 算法批处理 → sessionProcessed 触发编排。
-    # enabled=true 且 command 已配时,stop() 自动对该 session 跑批处理,成功(退出 0 + 产出 cloud/ingest.json)后发信号出云。
-    # 占位符 {sessionId}(录制 id) {dataDir} {rawDir}(=dataDir/raw) {cloudDir}(=dataDir/cloud) 运行时替换;
-    # 另有从 meta.json 读出的 {lessonId} {occurrenceId} {occurrenceKey}(occ_<uuid>) {recordingKey}(rec_<uuid>)。
-    # 未接入算法入口前保持 enabled=false:下课只停录制,出云走手动 POST /local/session/{id}/publish 或 CV 上行 sessionProcessed。
+    # enabled=true 且 command 已配时,stop() 自动对该录制跑批处理,成功(退出 0 + 产出 cloud/ingest.json)后出云。
+    # 命令行只需要 {manifest}:每次运行前写出的输入清单 {录制目录}/batch/input.json,列出归属(课程/课次/录制)、
+    # 各机位按时间顺序的录像分段、课程级人脸库与标定的位置、交接文件应写到哪里。约定见 docs/design/post-class-batch.md。
+    # 其余占位符仍可用:{sessionId}(录制 id) {dataDir} {rawDir} {cloudDir} {lessonId} {occurrenceId} {occurrenceKey} {recordingKey}。
+    # 状态与补跑:GET /local/batch、POST /local/batch/process-pending、POST /local/session/{id}/process|publish。
+    # 默认关闭:算法侧适配边缘端录像布局、产出交接文件的入口(下面的 scripts/run_edge_session.py)尚未提供,
+    # 提供后把 EDGE_BATCH_ENABLED 设为 true 即可;在此之前开启只会让每节课下课后多一次必然失败的进程。
     batch:
-      enabled: ${EDGE_BATCH_ENABLED:true}
+      enabled: ${EDGE_BATCH_ENABLED:false}
       auto-on-stop: true
       command:
         - C:/Users/Eirin/miniforge3/envs/basketball_classroom/python.exe
-        - scripts/run_session.py
-        - --session
-        - "{sessionId}"
-        - --raw
-        - "{rawDir}"
-        - --cloud
-        - "{cloudDir}"
+        - scripts/run_edge_session.py
+        - --manifest
+        - "{manifest}"
       work-dir: C:/hoopshake/Basketball_inclass_system
       env:
         PYTHONUNBUFFERED: "1"
       timeout: 30m
+      max-attempts: 3              # 批量补跑时,已失败这么多次的录制不再自动重跑
+      block-while-recording: true  # 上课录制期间拒绝手动触发与批量补跑(与直播推理争用 GPU);force=true 可强制
 
     # 批处理出云选路:mq.enabled=true 时 session/clips/gallery 走 MQ,否则走 HTTP;实时反馈始终 HTTP
     ingest:

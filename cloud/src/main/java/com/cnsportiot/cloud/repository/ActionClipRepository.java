@@ -6,6 +6,7 @@ import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -100,4 +101,9 @@ public interface ActionClipRepository extends JpaRepository<ActionClip, UUID> {
     Page<ActionClip> findBySessionIdAndStudentId(UUID sessionId, UUID studentId, Pageable pageable);
 
     Page<ActionClip> findBySessionIdAndStudentIdAndActionType(UUID sessionId, UUID studentId, String actionType, Pageable pageable);
+
+    /** 删除某段录制的全部片段:课后批处理结果整体替换直播片段时用 */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("DELETE FROM ActionClip c WHERE c.sessionId = :sessionId")
+    int deleteBySessionId(@Param("sessionId") UUID sessionId);
 }

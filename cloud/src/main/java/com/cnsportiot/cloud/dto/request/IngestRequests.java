@@ -116,9 +116,19 @@ public final class IngestRequests {
             boolean online) {}
 
     /** 10.2 ActionClip 批量入库(以 sessionId+studentId+clipIndex 幂等) */
+    /**
+     * @param replaceExisting true 表示这一批是该录制完整、权威的片段集合(课后批处理结果):
+     *                        先删除该录制已有的片段(直播期间按单机位结果先落的)及其派生统计,再写入本批。
+     *                        直播与批处理的片段序号都从 0 开始,不替换的话批处理片段会被当作重复丢弃。缺省 false
+     */
     public record ActionClipBatchRequest(
             @NotNull UUID sessionId,
-            @NotEmpty @Valid List<ClipItem> items) {
+            @NotEmpty @Valid List<ClipItem> items,
+            Boolean replaceExisting) {
+
+        public ActionClipBatchRequest(UUID sessionId, List<ClipItem> items) {
+            this(sessionId, items, null);
+        }
 
         /**
          * 身份可用 studentId(UUID)或 studentNo(学号)二选一;服务端优先 studentId,

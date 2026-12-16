@@ -6,7 +6,7 @@ import com.cnsportiot.edge.camera.CameraRegistry;
 import com.cnsportiot.edge.capture.CaptureManager;
 import com.cnsportiot.edge.capture.RecordingManager;
 import com.cnsportiot.contracts.id.OccurrenceIds;
-import com.cnsportiot.edge.cloudsync.CloudIngestClient;
+import com.cnsportiot.edge.cloudsync.CloudOutbox;
 import com.cnsportiot.edge.cloudsync.SessionBatchOrchestrator;
 import com.cnsportiot.edge.config.EdgeProperties;
 import com.cnsportiot.edge.calibration.CalibrationService;
@@ -22,7 +22,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
-import org.springframework.core.task.SyncTaskExecutor;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.file.Path;
@@ -58,7 +57,7 @@ class SessionServiceImplTest {
     private LessonContextService lessonContextService;
     private SessionBatchOrchestrator batchOrchestrator;
     private CvProcessManager cvProcessManager;
-    private CloudIngestClient cloud;
+    private CloudOutbox outbox;
     private SessionServiceImpl svc;
 
     @BeforeEach
@@ -71,7 +70,7 @@ class SessionServiceImplTest {
         lessonContextService = mock(LessonContextService.class);
         batchOrchestrator = mock(SessionBatchOrchestrator.class);
         cvProcessManager = mock(CvProcessManager.class);
-        cloud = mock(CloudIngestClient.class);
+        outbox = mock(CloudOutbox.class);
 
         when(captureManager.anyRunning()).thenReturn(true);
         when(registry.onlineCamIds()).thenReturn(List.of("cam_01"));
@@ -87,7 +86,7 @@ class SessionServiceImplTest {
         lenient().when(calibrationService.ensureReady(any())).thenReturn(true);
         svc = new SessionServiceImpl(props, registry, captureManager, recordingManager,
                 lessonContextService, JsonMapper.builder().build(), batchOrchestrator, cvProcessManager,
-                calibrationService, cloud, new SyncTaskExecutor());
+                calibrationService, outbox);
     }
 
     private StartSessionRequest req() {
@@ -152,7 +151,7 @@ class SessionServiceImplTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> body = ArgumentCaptor.forClass(Map.class);
-        verify(cloud).reportSession(eq(r.sessionId()), body.capture());
+        verify(outbox).submit(eq(CloudOutbox.Kind.SESSION), eq(r.sessionId()), body.capture());
         assertThat(body.getValue()).containsEntry("status", "CREATED")
                 .containsEntry("lessonId", LESSON.toString())
                 .containsEntry("occurrenceId", expected.toString())
@@ -164,12 +163,13 @@ class SessionServiceImplTest {
         svc.stop();
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> body = ArgumentCaptor.forClass(Map.class);
-        verify(cloud, org.mockito.Mockito.times(2)).reportSession(eq(r.sessionId()), body.capture());
+        verify(outbox, org.mockito.Mockito.times(2)).submit(eq(CloudOutbox.Kind.SESSION), eq(r.sessionId()), body.capture());
         assertThat(body.getAllValues().get(1)).containsEntry("status", "RECORDED");
     }
 
-    @Test void cloudUnreachable_doesNotBlockRecording() {
-        org.mockito.Mockito.doThrow(new RuntimeException("offline")).when(cloud).reportSession(any(), any());
+    @Test void outboxFailure_doesNotBlockRecording() {
+        // 登记走待发队列,不做网络调用;即便队列本身出错,也不能挡住开录与下课
+        org.mockito.Mockito.doThrow(new RuntimeException("disk full")).when(outbox).submit(any(), any(), any());
         assertThat(svc.start(req()).state()).isEqualTo(SessionState.RECORDING);
         assertThat(svc.stop().state()).isEqualTo(SessionState.ENDED);
     }

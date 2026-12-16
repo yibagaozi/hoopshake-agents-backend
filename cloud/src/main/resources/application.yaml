@@ -88,6 +88,13 @@ hoopshake:
       embed-url: ${GRAFANA_EMBED_URL:}
       dashboard-url: ${GRAFANA_DASHBOARD_URL:}
       embed-height: ${GRAFANA_EMBED_HEIGHT:600}
+    # 场边遥测保留期:每天定时分批删除过期的日志、指标与进程运行记录;某项设为 0 则该表不清理
+    telemetry:
+      retention-enabled: ${OPS_TELEMETRY_RETENTION_ENABLED:true}
+      log-retention-days: ${OPS_TELEMETRY_LOG_DAYS:30}
+      metric-retention-days: ${OPS_TELEMETRY_METRIC_DAYS:30}
+      run-retention-days: ${OPS_TELEMETRY_RUN_DAYS:180}
+      cleanup-cron: "0 30 3 * * *"
   schedule:
     # 学校所在时区。课次日期与上课时间都按它解释;边缘端 hoopshake.edge.live.zone 必须配成同一个值,
     # 否则同一节课在两端会推导出不同的课次 id,录制上报会被拒绝
