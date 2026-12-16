@@ -159,5 +159,75 @@ public final class WsEvents {
      */
     public record SessionProcessed(UUID sessionId, String source) {
     }
+
+    /**
+     * 一个动作的出手关键帧(→ 大屏/操作台)。每个带关键帧的动作一条,与 {@link ActionFocus} 同时发出,
+     * 是它的超集:身份、动作、命中之外,多了两张图与该帧的实测标注。
+     *
+     * @param actionId       同一会话内唯一的动作标识,算法给出;旧版算法缺省时由 edge 拼出
+     * @param sessionId      当前录制 id;只开推理未录制时为空
+     * @param studentLocalId 算法的当堂编号 stu_XX,未绑定学号时前端可据此提示
+     * @param releaseMs      出手时刻(算法时钟,毫秒);非投篮动作为空
+     * @param keyframes      按时间先后排列,一般两张;算法这次没取到画面时为空列表,前端退回示意图
+     */
+    public record ActionKeyframes(
+            String actionId,
+            UUID sessionId,
+            UUID studentId,
+            String displayName,
+            String studentNo,
+            String studentLocalId,
+            String globalId,
+            String actionType,
+            String actionLabel,
+            Boolean made,
+            Double releaseMs,
+            List<Keyframe> keyframes,
+            OffsetDateTime occurredAt) {
+    }
+
+    /**
+     * 一张关键帧。
+     *
+     * @param kind       load(蓄力,上篮为起跳)/ release(出手);pass、triple_threat 为 load / action
+     * @param label      大屏标题,如"蓄力"、"出手"
+     * @param url        edge 上的图片地址,同源相对路径,如 /local/live/keyframes/{bucket}/{file}
+     * @param tMs        该帧时刻(算法时钟,毫秒)
+     * @param camera     取自哪一路机位
+     * @param keypoints  COCO-17 关键点,每点 [x, y, score],x/y 归一化到图片宽高(0~1,可能略超出);没认出投篮人时为空
+     * @param angles     该帧关节角(度),键同算法 angle_keys;缺测的键不出现
+     * @param highlights 该帧对应相位的检查点实测,供前端在图上标注
+     */
+    public record Keyframe(
+            String kind,
+            String label,
+            String url,
+            Double tMs,
+            String camera,
+            Integer width,
+            Integer height,
+            List<double[]> keypoints,
+            java.util.Map<String, Double> angles,
+            List<KeyframeHighlight> highlights) {
+    }
+
+    /**
+     * 关键帧上的一处检查点标注。
+     *
+     * @param status     OK 在达标带内 / LOW 低于下界 / HIGH 高于上界 / UNKNOWN 该帧缺测
+     * @param jointIndex 标注所在关节的 COCO-17 下标(肘 7/8、腕 9/10、膝 13/14),前端据此在 keypoints 上定位
+     */
+    public record KeyframeHighlight(
+            String checkpointId,
+            String label,
+            String metric,
+            Double value,
+            Double min,
+            Double max,
+            String unit,
+            String status,
+            Integer jointIndex,
+            boolean safety) {
+    }
 }
 

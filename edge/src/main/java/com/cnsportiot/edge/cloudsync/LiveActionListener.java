@@ -422,13 +422,13 @@ public class LiveActionListener {
      * @param foreign  事件不属于当前课次
      * @param expected 期望的算法会话,写日志用
      */
-    record Scope(String bindKey, boolean foreign, String expected) {}
+    public record Scope(String bindKey, boolean foreign, String expected) {}
 
     /**
      * 按算法回显的 session_id 判定事件归属。算法 run 的 --session 现在是课次键 occ_&lt;uuid&gt;;
      * 旧命令行传的是课程 id(裸 UUID),也兼容。回显缺失或是开发用的会话名时不核对。
      */
-    static Scope scopeOf(String echoed, SessionResponse current) {
+    public static Scope scopeOf(String echoed, SessionResponse current) {
         String lesson = current != null && current.lessonId() != null ? current.lessonId().toString() : null;
         if (echoed == null || echoed.isBlank()) {
             return new Scope(lesson, false, null);

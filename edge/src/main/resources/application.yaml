@@ -228,6 +228,16 @@ hoopshake:
       max-message-chars: 8000
       max-stack-chars: 16000
 
+    # 出手关键帧:算法在动作 finalize 时写出"蓄力"和"出手"两张图(算法 configs/live.yaml 的 keyframes 段),
+    # edge 转存到录制目录 sessions/{录制id}/keyframes/(未录制时 keyframes/live/),
+    # 套上检查点标注后推 actionKeyframes 给大屏;图片经 GET /local/live/keyframes/{bucket}/{file} 读取。
+    keyframes:
+      enabled: ${EDGE_KEYFRAMES_ENABLED:true}
+      source-root:                  # 留空 = live.algo-outputs-dir;算法事件里的 path 相对这个目录
+      retention-days: 7             # live 桶保留天数,0 不清理;录制目录里的随录制保存
+      max-image-bytes: 2097152
+      allow-inline: true            # 接受事件内联的 base64 JPEG(算法与 edge 不同机时用)
+
 logging:
   level:
     com.cnsportiot.edge: INFO
