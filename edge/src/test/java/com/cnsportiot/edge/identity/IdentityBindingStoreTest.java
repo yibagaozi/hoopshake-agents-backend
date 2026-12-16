@@ -115,4 +115,22 @@ class IdentityBindingStoreTest {
         assertThat(b).isPresent();
         assertThat(store.persistentBindings()).containsKey("stu_global_07");
     }
+
+    // 重新注册会从 stu_00 重新编号:清掉该课按编号存的绑定,global_id 绑定与其他课程不受影响,且落盘
+    @Test
+    void clearLessonBindings_dropsOnlyThatLessonsLocalBindings(@TempDir Path root) {
+        IdentityBindingStore store = new IdentityBindingStore(props(root), mapper);
+        store.bind("lessonA", "stu_00", "g1", new IdentityBindingStore.Binding("2021001", null, "张三"));
+        store.bind("lessonA", "stu_01", null, new IdentityBindingStore.Binding("2021002", null, "李四"));
+        store.bind("lessonB", "stu_00", null, new IdentityBindingStore.Binding("2021009", null, "王五"));
+
+        assertThat(store.clearLessonBindings("lessonA")).isEqualTo(2);
+
+        IdentityBindingStore reloaded = new IdentityBindingStore(props(root), mapper);
+        reloaded.load();
+        assertThat(reloaded.sessionBindings("lessonA")).isEmpty();
+        assertThat(reloaded.sessionBindings("lessonB")).hasSize(1);
+        assertThat(reloaded.forGlobal("g1")).isNotNull();
+        assertThat(store.resolve("lessonA", null, "stu_01")).isEmpty();   // 当堂内存表也清了
+    }
 }

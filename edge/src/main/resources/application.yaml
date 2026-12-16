@@ -86,6 +86,13 @@ hoopshake:
     mock:
       cv-enabled: false
 
+    # 直播推理。算法产物按三种作用域存放,命令行分别传:
+    #   {lesson}      课程 id。人脸库(--gallery-session)、标定、同步偏移按课程存,一学期每周复用
+    #   {occurrence}  课次键 occ_<uuid>。直播事件 events.jsonl 按课次存,每周一份;算法回显它,边缘端据此核对事件归属
+    #   {recording}   录制键 rec_<uuid>,手动启动时为空;直播进程不按它分目录
+    #   {calibDir}    本课标定目录,与 calibration 段写入的位置一致
+    #   {session}     旧占位符,等同 {lesson}。只用它时每周的直播产物会混在同一目录,启动时会告警
+    # 算法的 run 默认按 --session 推导标定与同步文件的位置,--session 改成课次键后,这两个文件要显式指回课程级目录。
     cv:
       enabled: true
       auto-start: false
@@ -94,9 +101,13 @@ hoopshake:
         - scripts/run_live_ws.py
         - run
         - --session
-        - "{session}"
+        - "{occurrence}"
         - --gallery-session
-        - "{session}"
+        - "{lesson}"
+        - --calib-dir
+        - "{calibDir}"
+        - --sync-json
+        - "data/outputs/live/{lesson}/sync.json"
       default-session: ${LIVE_SESSION:live}
       work-dir: ${ALGO_HOME:C:/hoopshake/Basketball_inclass_system}
       env:
@@ -121,7 +132,8 @@ hoopshake:
 
     # 下课 → 算法批处理 → sessionProcessed 触发编排。
     # enabled=true 且 command 已配时,stop() 自动对该 session 跑批处理,成功(退出 0 + 产出 cloud/ingest.json)后发信号出云。
-    # 占位符 {sessionId} {dataDir} {rawDir}(=dataDir/raw) {cloudDir}(=dataDir/cloud) 运行时替换。
+    # 占位符 {sessionId}(录制 id) {dataDir} {rawDir}(=dataDir/raw) {cloudDir}(=dataDir/cloud) 运行时替换;
+    # 另有从 meta.json 读出的 {lessonId} {occurrenceId} {occurrenceKey}(occ_<uuid>) {recordingKey}(rec_<uuid>)。
     # 未接入算法入口前保持 enabled=false:下课只停录制,出云走手动 POST /local/session/{id}/publish 或 CV 上行 sessionProcessed。
     batch:
       enabled: ${EDGE_BATCH_ENABLED:true}
@@ -152,6 +164,8 @@ hoopshake:
       algo-outputs-dir: ${ALGO_OUTPUTS_DIR:C:/hoopshake/Basketball_inclass_system/data/outputs/live}
       binding-rel-path: identity/bindings.json
       persist-unbound: false
+      # 学校所在时区,用于确定开录当天是哪一天、推导课次 id。必须与云端 hoopshake.schedule.zone 一致
+      zone: ${HOOPSHAKE_SCHEDULE_ZONE:Asia/Shanghai}
 
     # 现场人脸采集编排:前端点“开始采集”→ edge 拉起算法 run_live_ws.py enroll(--session=课程id)。
     # enabled=true 且 python/script 已配时,POST /local/enroll/start 异步拉起进程,前端轮询 /local/enroll/status。

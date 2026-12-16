@@ -112,8 +112,10 @@ public class EdgeProperties {
          */
         private boolean autoStart = false;
         /**
-         * 完整命令行,首元素为可执行文件。可含占位符 {@code {session}},启动时替换成实际 session
-         * (= 课程 id / 手动指定 / default-session),让算法 {@code run --session/--gallery-session} 对上注册库。
+         * 完整命令行,首元素为可执行文件。占位符:{@code {lesson}} 课程 id(人脸库、标定、同步偏移的作用域)、
+         * {@code {occurrence}} 课次键 occ_&lt;uuid&gt;(直播产物的作用域)、{@code {recording}} 录制键 rec_&lt;uuid&gt;、
+         * {@code {calibDir}} 本课标定目录;旧占位符 {@code {session}} 等同 {@code {lesson}}。
+         * 见 {@link com.cnsportiot.edge.cv.CvLaunch}。
          */
         private List<String> command = new ArrayList<>();
         private String workDir;
@@ -172,7 +174,10 @@ public class EdgeProperties {
         private boolean enabled = false;
         /** 下课(stop)是否自动触发;false 时只能经 {@code POST /local/session/{id}/process} 手动触发。 */
         private boolean autoOnStop = true;
-        /** 批处理命令行模板,首元素为可执行文件;支持占位符 {sessionId} {dataDir} {rawDir} {cloudDir}。 */
+        /**
+         * 批处理命令行模板,首元素为可执行文件。占位符:{sessionId}(录制 id) {dataDir} {rawDir} {cloudDir},
+         * 以及归属 {lessonId} {occurrenceId} {occurrenceKey}(occ_&lt;uuid&gt;) {recordingKey}(rec_&lt;uuid&gt;)。
+         */
         private List<String> command = new ArrayList<>();
         private String workDir;
         /** 注入子进程的环境变量;python 建议 PYTHONUNBUFFERED=1。 */
@@ -195,6 +200,15 @@ public class EdgeProperties {
         private String bindingRelPath = "identity/bindings.json";
         /** 缺身份绑定时:是否仍把动作以“未归属”落库(false=只上屏不落库)。 */
         private boolean persistUnbound = false;
+        /**
+         * 学校所在时区,用来确定"今天"是哪一天、从而推导课次 id。
+         * 必须与云端 hoopshake.schedule.zone 一致,否则两端对同一节课算出的课次 id 不同,录制上报会被云端拒绝。
+         */
+        private String zone = "Asia/Shanghai";
+
+        public java.time.ZoneId zoneId() {
+            return java.time.ZoneId.of(zone);
+        }
     }
 
     /**

@@ -364,4 +364,19 @@ class EnrollLauncherTest {
         }
         return cond.getAsBoolean();
     }
+
+    @Test
+    void successfulEnroll_clearsLessonBindings_failedEnrollKeepsThem() {
+        IdentityBindingStore bindings = org.mockito.Mockito.mock(IdentityBindingStore.class);
+        FakeRunner runner = new FakeRunner();
+        EnrollLauncher l = new EnrollLauncher(enabledProps(), runner, new SyncTaskExecutor(), bindings);
+
+        runner.exitCode = 1;
+        l.start("L1", null, null, null, null);
+        org.mockito.Mockito.verify(bindings, org.mockito.Mockito.never()).clearLessonBindings("L1");
+
+        runner.exitCode = 0;
+        l.start("L1", null, null, null, null);
+        org.mockito.Mockito.verify(bindings).clearLessonBindings("L1");
+    }
 }

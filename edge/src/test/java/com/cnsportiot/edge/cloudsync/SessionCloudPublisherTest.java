@@ -163,4 +163,48 @@ class SessionCloudPublisherTest {
         assertThat(r.path("galleriesOk").asInt()).isZero();
         assertThat(r.path("ok").asBoolean()).isFalse();
     }
+
+    // ---- 归属以 meta.json 为准 ----
+
+    private static final UUID OCC = UUID.fromString("f22c1a5d-e1c5-5cc0-ae7c-715bc796fa89");
+
+    private void writeMeta(Path dir, UUID lessonId) throws Exception {
+        Files.writeString(dir.resolve("meta.json"), """
+                {"sessionId": "%s", "lessonId": "%s", "occurrenceId": "%s",
+                 "occurrenceDate": "2026-10-14", "startedAt": "2026-10-14T16:00:05+08:00"}
+                """.formatted(SID, lessonId, OCC));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void publish_metaIsAuthoritative_andCarriesOccurrence(@TempDir Path root) throws Exception {
+        Path dir = writeSession(root);
+        UUID metaLesson = UUID.fromString("cccccccc-0000-0000-0000-000000000002");   // 与交接文件里的不同
+        writeMeta(dir, metaLesson);
+        CloudIngestClient cloud = mock(CloudIngestClient.class);
+
+        pub(props(root), mock(ObjectStore.class), cloud).publish(SID);
+
+        ArgumentCaptor<Map<String, Object>> cap = ArgumentCaptor.forClass(Map.class);
+        verify(cloud).reportSession(eq(SID), cap.capture());
+        assertThat(cap.getValue()).containsEntry("lessonId", metaLesson.toString())
+                .containsEntry("occurrenceId", OCC.toString())
+                .containsEntry("occurrenceDate", "2026-10-14")
+                .containsKey("recordedAt");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void publish_handoffLessonIdThatIsTheRecordingId_isDropped(@TempDir Path root) throws Exception {
+        Path dir = writeSession(root);
+        Files.writeString(dir.resolve("cloud/ingest.json"),
+                Files.readString(dir.resolve("cloud/ingest.json")).replace(LESSON.toString(), SID.toString()));
+        CloudIngestClient cloud = mock(CloudIngestClient.class);
+
+        pub(props(root), mock(ObjectStore.class), cloud).publish(SID);
+
+        ArgumentCaptor<Map<String, Object>> cap = ArgumentCaptor.forClass(Map.class);
+        verify(cloud).reportSession(eq(SID), cap.capture());
+        assertThat(cap.getValue()).doesNotContainKey("lessonId");
+    }
 }

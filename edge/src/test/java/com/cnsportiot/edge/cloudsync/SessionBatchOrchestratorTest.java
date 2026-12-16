@@ -242,4 +242,27 @@ class SessionBatchOrchestratorTest {
     private static ArgumentCaptor<List<String>> captor() {
         return ArgumentCaptor.forClass(List.class);
     }
+
+    @Test
+    void command_resolvesOwnershipPlaceholdersFromMeta(@TempDir Path root) throws Exception {
+        EdgeProperties p = enabledProps(root);
+        p.getBatch().setCommand(List.of("python", "run.py", "--lesson", "{lessonId}",
+                "--occurrence", "{occurrenceKey}", "--recording", "{recordingKey}"));
+        Path dir = sessionDir(root);
+        Files.createDirectories(dir);
+        UUID lesson = UUID.fromString("cccccccc-0000-0000-0000-000000000001");
+        UUID occ = UUID.fromString("f22c1a5d-e1c5-5cc0-ae7c-715bc796fa89");
+        Files.writeString(dir.resolve("meta.json"),
+                "{\"sessionId\":\"" + SID + "\",\"lessonId\":\"" + lesson + "\",\"occurrenceId\":\"" + occ + "\"}");
+        EdgeEventPublisher events = mock(EdgeEventPublisher.class);
+        BatchProcessRunner runner = mock(BatchProcessRunner.class);
+        stubRunner(runner, 0, dir, true);
+
+        orch(p, events, runner).onSessionEnded(SID, dir);
+
+        ArgumentCaptor<List<String>> cmdCap = captor();
+        verify(runner).run(cmdCap.capture(), any(), anyMap(), any());
+        assertThat(cmdCap.getValue()).containsExactly("python", "run.py", "--lesson", lesson.toString(),
+                "--occurrence", "occ_" + occ, "--recording", "rec_" + SID);
+    }
 }

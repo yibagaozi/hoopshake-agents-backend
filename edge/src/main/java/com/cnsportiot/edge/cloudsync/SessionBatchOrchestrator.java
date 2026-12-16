@@ -2,8 +2,10 @@ package com.cnsportiot.edge.cloudsync;
 
 import com.cnsportiot.contracts.error.BusinessException;
 import com.cnsportiot.contracts.error.ErrorCode;
+import com.cnsportiot.contracts.id.TypedKeys;
 import com.cnsportiot.edge.config.EdgeProperties;
 import com.cnsportiot.edge.cv.BatchProcessRunner;
+import com.cnsportiot.edge.domain.SessionMeta;
 import com.cnsportiot.edge.exception.EdgeErrorCode;
 import com.cnsportiot.edge.realtime.EdgeEventPublisher;
 import com.cnsportiot.edge.realtime.WsEventType;
@@ -166,18 +168,32 @@ public class SessionBatchOrchestrator {
         events.publish(WsEventType.SESSION_PROCESSED, new WsEvents.SessionProcessed(sessionId, source));
     }
 
-    /** 命令行占位符替换:{sessionId} {dataDir} {rawDir} {cloudDir}。 */
+    /**
+     * 命令行占位符替换:{sessionId}(录制 id) {dataDir} {rawDir} {cloudDir},
+     * 以及从 meta.json 读出的归属 {lessonId} {occurrenceId} 和带类型前缀的 {occurrenceKey} {recordingKey}。
+     * 纯录制没有课程时,归属类占位符替换为空串。
+     */
     private List<String> resolveCommand(List<String> template, UUID sessionId, Path dataDir) {
         String sid = sessionId.toString();
         String dir = dataDir.toString();
         String rawDir = dataDir.resolve("raw").toString();
         String cloudDir = dataDir.resolve("cloud").toString();
+        SessionMeta meta = SessionMeta.read(dataDir).orElse(null);
+        String lessonId = meta == null || meta.lessonId() == null ? "" : meta.lessonId().toString();
+        String occurrenceId = meta == null || meta.occurrenceId() == null ? "" : meta.occurrenceId().toString();
+        String occurrenceKey = meta == null || meta.occurrenceId() == null ? ""
+                : TypedKeys.occurrence(meta.occurrenceId());
+        String recordingKey = TypedKeys.recording(sessionId);
         return template.stream()
                 .map(a -> a
                         .replace("{sessionId}", sid)
                         .replace("{dataDir}", dir)
                         .replace("{rawDir}", rawDir)
-                        .replace("{cloudDir}", cloudDir))
+                        .replace("{cloudDir}", cloudDir)
+                        .replace("{lessonId}", lessonId)
+                        .replace("{occurrenceId}", occurrenceId)
+                        .replace("{occurrenceKey}", occurrenceKey)
+                        .replace("{recordingKey}", recordingKey))
                 .toList();
     }
 

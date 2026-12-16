@@ -9,6 +9,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
@@ -18,7 +19,13 @@ import java.util.UUID;
 public final class IngestRequests {
     private IngestRequests() {}
 
-    /** 10.1 Session 生命周期上报(状态只前进不回退) */
+    /**
+     * 10.1 Session 生命周期上报(状态只前进不回退)。路径里的 id 是录制 id。
+     *
+     * @param occurrenceId   边缘端按课程 id 与上课日期推导出的课次 id,可空。
+     *                       给出时云端会重新推导并比对,不一致直接拒绝
+     * @param occurrenceDate 上课日期(学校所在时区),可空;为空时按 recordedAt 推算
+     */
     public record UpsertSessionRequest(
             UUID lessonId,
             @NotNull SessionStatus status,
@@ -28,7 +35,9 @@ public final class IngestRequests {
             @Size(max = 512) String motionExportUri,
             OffsetDateTime recordedAt,
             OffsetDateTime generatedAt,
-            Map<String, Object> metadata) {}
+            Map<String, Object> metadata,
+            UUID occurrenceId,
+            LocalDate occurrenceDate) {}
 
     /** 10.2 SessionOutput 入库(HTTP 补传通道) */
     public record SessionOutputIngestRequest(

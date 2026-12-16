@@ -163,6 +163,17 @@ public class CalibrationService {
         return running;
     }
 
+    /**
+     * 本课标定产物目录,直播推理以 {@code --calib-dir} 传给算法。
+     * 算法的 run 默认按自己的 {@code --session} 推导标定目录;直播的 --session 改成课次键之后,
+     * 必须显式指回课程级的标定目录,否则每周都会被当作未标定。
+     *
+     * @param session 课程 id
+     */
+    public String artifactDirFor(String session) {
+        return artifactDir(requireSafeSession(session)).toString();
+    }
+
     // ---- 内部 ----
 
     private void execute(String session, List<String> cmd, File workDir,

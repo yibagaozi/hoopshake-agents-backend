@@ -49,14 +49,29 @@ public class ListMyLessonsTool implements AgentTool {
         List<Lesson> lessons = lessonRepo.findByTeacherIdOrderByScheduledAtDesc(teacher);
         return lessons.stream().map(l -> new LessonBrief(
                 l.getId(), l.getTitle(), l.getClassCode(),
-                l.getActionTypes(), l.getScheduledAt(),
+                l.getActionTypes(), l.getScheduledAt(), describeSchedule(l),
                 l.getStatus() == null ? null : l.getStatus().name(),
                 enrollRepo.countByLessonId(l.getId()))).toList();
     }
 
+    private static final String[] WEEKDAY_NAMES = {"一", "二", "三", "四", "五", "六", "日"};
+
+    /** 给模型看的排课描述。周期课的 scheduledAt 只是第一次课,单看它会误以为课程只上一次 */
+    static String describeSchedule(Lesson l) {
+        if (!l.isWeekly() || l.getWeekday() == null || l.getStartTime() == null) {
+            return "单次课";
+        }
+        return "每周" + WEEKDAY_NAMES[l.getWeekday() - 1] + " " + l.getStartTime()
+                + ",自 " + l.getStartDate() + " 至 " + l.getEndDate() + ",法定假日停课";
+    }
+
+    /**
+     * @param scheduledAt 单次课的上课时间;周期课为第一次课的开始时间
+     * @param schedule    排课的文字描述
+     */
     public record LessonBrief(
             UUID lessonId, String title, String classCode,
-            List<String> actionTypes, OffsetDateTime scheduledAt,
+            List<String> actionTypes, OffsetDateTime scheduledAt, String schedule,
             String status, long studentCount) {}
 }
 
