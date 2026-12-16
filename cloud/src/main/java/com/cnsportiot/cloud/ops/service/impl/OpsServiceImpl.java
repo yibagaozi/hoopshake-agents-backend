@@ -10,6 +10,8 @@ import com.cnsportiot.cloud.ops.dto.OpsDtos.*;
 import com.cnsportiot.cloud.ops.entity.EdgeDevice;
 import com.cnsportiot.cloud.ops.evaluator.EdgeHealthEvaluator;
 import com.cnsportiot.cloud.ops.repository.EdgeDeviceRepository;
+import com.cnsportiot.cloud.ops.dto.EdgeTelemetryResponses.EdgeTelemetryBrief;
+import com.cnsportiot.cloud.ops.service.EdgeTelemetryService;
 import com.cnsportiot.cloud.ops.service.OpsService;
 import com.cnsportiot.cloud.repository.*;
 import lombok.RequiredArgsConstructor;
@@ -46,6 +48,7 @@ public class OpsServiceImpl implements OpsService {
     private final TokenBucketRateLimiter askRateLimiter;
     private final EdgeHealthEvaluator healthEvaluator;
     private final OpsProperties props;
+    private final EdgeTelemetryService telemetryService;
 
     @Override
     @Transactional(readOnly = true)
@@ -56,7 +59,18 @@ public class OpsServiceImpl implements OpsService {
                 business(),
                 agentQuality(agentWindowHours),
                 systemHealth(),
-                edge.summary());
+                edge.summary(),
+                telemetryBrief());
+    }
+
+    /** 遥测简报只是首屏的一部分,查询出错时置空,不影响其余数据 */
+    private EdgeTelemetryBrief telemetryBrief() {
+        try {
+            return telemetryService.brief(24);
+        } catch (RuntimeException e) {
+            log.warn("首屏遥测简报查询失败,置空: {}", e.toString());
+            return null;
+        }
     }
 
     @Override

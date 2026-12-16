@@ -20,7 +20,8 @@ public class GetSystemOverviewTool implements AgentTool {
     private static final ToolSpec SPEC = ToolSpec.readOnly(
             "get_system_overview",
             "系统首屏总览:一次返回业务量(课程/学生/教师/数据量)、Agent 近窗表现、系统健康(熔断/舱壁/限流)、"
-                    + "边缘设备汇总。健康巡检/排障的第一步,先看全局再下钻。无参。",
+                    + "边缘设备汇总、近 24 小时场边遥测简报(有上报的设备数、错误与告警条数、失败与运行中的进程数)。"
+                    + "健康巡检/排障的第一步,先看全局再下钻。无参。",
             "正在拉取系统总览…",
             "{\"type\":\"object\",\"properties\":{}}");
 
