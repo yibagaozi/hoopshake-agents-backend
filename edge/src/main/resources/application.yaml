@@ -82,7 +82,7 @@ hoopshake:
     # 只保存在内存里,场边程序重启后回到摄像头;录制期间不能切换。现场正式使用的机器可设 EDGE_SIMULATION_ENABLED=false。
     simulation:
       enabled: ${EDGE_SIMULATION_ENABLED:true}
-      video-dir: ${EDGE_SIM_VIDEO_DIR:C:/hoopshake/sim_videos}
+      video-dir: ${EDGE_SIM_VIDEO_DIR:C:/hoopshake/Basketball_inclass_system/sessions}
       transcode: false            # false 直接转封装;视频不是 H.264/H.265 或循环处报时间戳错误时改为 true
 
     cloud:
